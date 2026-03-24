@@ -64,7 +64,8 @@ jobs:
       package_file: ${{ steps.pack.outputs.package_file }}
     
     steps:
-      - uses: actions/checkout@v4
+      # Pinned SHA: actions/checkout@v4.2.2 — update via Dependabot or https://github.com/actions/checkout/releases
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
       - name: Install UiPath CLI
         shell: bash

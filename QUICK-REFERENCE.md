@@ -8,6 +8,8 @@ uipath-cicd-examples/
 ├── QUICK-REFERENCE.md                  # This file
 ├── SECURITY.md                         # Using secrets safely with samples
 ├── CONTRIBUTING.md                     # How to contribute improvements
+├── .github/
+│   └── dependabot.yml                  # Optional: bump pinned action SHAs in github-actions/
 ├── github-actions/
 │   ├── cli-simple.yml                 # GitHub Actions + CLI + Simple (Beginner)
 │   └── cli-multistage.yml             # GitHub Actions + CLI + Multistage (Production)

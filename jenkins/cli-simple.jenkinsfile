@@ -18,6 +18,7 @@
 // 2. Create Jenkins credentials (Manage Jenkins → Credentials):
 //    - Secret text: uipath-client-id
 //    - Secret text: uipath-client-secret
+//    (Used only inside withCredentials — not in environment { } — to reduce log/script exposure.)
 // 3. Create Pipeline job pointing to this Jenkinsfile
 // 4. Update environment variables below (UIP_URL, UIP_TENANT, UIP_ORG)
 // 5. Run the pipeline!
@@ -36,14 +37,10 @@ pipeline {
         UIP_CLI_VERSION = '25.10.11'  // Change to match your desired CLI version
         DEPLOYMENT_PARENT_FOLDER = 'Shared'  // Change to your target folder, or remove for Tenant root
         
-        // Orchestrator connection details
+        // Orchestrator connection details (non-secret; use Jenkins Credentials for client ID/secret)
         UIP_URL = 'https://cloud.uipath.com/'
         UIP_TENANT = 'DefaultTenant'
         UIP_ORG = 'YourOrganization'
-        
-        // Credentials from Jenkins (use these credential IDs or update if you created different ones)
-        UIP_CLIENT_ID = credentials('uipath-client-id')
-        UIP_CLIENT_SECRET = credentials('uipath-client-secret')
     }
     
     stages {
@@ -78,30 +75,33 @@ pipeline {
                         returnStdout: true
                     ).trim().split('\n')[0]
                     
-                    // Upload to Orchestrator
-                    bat """
-                        uipcli solution upload-package "${packageFile}" ^
-                          -U "%UIP_URL%" ^
-                          -T "%UIP_TENANT%" ^
-                          -A "%UIP_ORG%" ^
-                          -I "%UIP_CLIENT_ID%" ^
-                          -S "%UIP_CLIENT_SECRET%"
-                    """
-                    
-                    // Deploy
-                    // Note: Remove --deploymentParentFolder to deploy under Tenant root
-                    bat """
-                        uipcli solution deploy ${projectName} ^
-                          -v "%PACKAGE_VERSION%" ^
-                          -d ${projectName} ^
-                          -f ${projectName} ^
-                          --deploymentParentFolder "%DEPLOYMENT_PARENT_FOLDER%" ^
-                          -U "%UIP_URL%" ^
-                          -T "%UIP_TENANT%" ^
-                          -A "%UIP_ORG%" ^
-                          -I "%UIP_CLIENT_ID%" ^
-                          -S "%UIP_CLIENT_SECRET%"
-                    """
+                    // Upload + deploy: withCredentials + %VAR% for secrets (no Groovy interpolation of secrets)
+                    withCredentials([
+                        string(credentialsId: 'uipath-client-id', variable: 'UIP_CLIENT_ID'),
+                        string(credentialsId: 'uipath-client-secret', variable: 'UIP_CLIENT_SECRET')
+                    ]) {
+                        bat """
+                            uipcli solution upload-package "${packageFile}" ^
+                              -U "%UIP_URL%" ^
+                              -T "%UIP_TENANT%" ^
+                              -A "%UIP_ORG%" ^
+                              -I "%UIP_CLIENT_ID%" ^
+                              -S "%UIP_CLIENT_SECRET%"
+                        """
+                        // Note: Remove --deploymentParentFolder to deploy under Tenant root
+                        bat """
+                            uipcli solution deploy ${projectName} ^
+                              -v "%PACKAGE_VERSION%" ^
+                              -d ${projectName} ^
+                              -f ${projectName} ^
+                              --deploymentParentFolder "%DEPLOYMENT_PARENT_FOLDER%" ^
+                              -U "%UIP_URL%" ^
+                              -T "%UIP_TENANT%" ^
+                              -A "%UIP_ORG%" ^
+                              -I "%UIP_CLIENT_ID%" ^
+                              -S "%UIP_CLIENT_SECRET%"
+                        """
+                    }
                     
                     echo "SUCCESS: Deployment completed for ${projectName} v${PACKAGE_VERSION}"
                 }

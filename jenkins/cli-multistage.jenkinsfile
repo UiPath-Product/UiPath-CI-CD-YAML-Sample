@@ -16,6 +16,7 @@
 // 2. Create Jenkins credentials (Manage Jenkins → Credentials):
 //    - Secret text: uipath-client-id (from Orchestrator External App)
 //    - Secret text: uipath-client-secret (from Orchestrator External App)
+//    Used in withCredentials blocks only (not pipeline environment) for safer masking and scripting.
 // 3. Update environment variables below:
 //    - UIP_URL (e.g., https://cloud.uipath.com/)
 //    - UIP_TENANT (e.g., DefaultTenant)
@@ -41,10 +42,6 @@ pipeline {
         UIP_URL = 'https://cloud.uipath.com/'
         UIP_TENANT = 'DefaultTenant'
         UIP_ORG = 'YourOrganization'
-        
-        // Credentials from Jenkins
-        UIP_CLIENT_ID = credentials('uipath-client-id')
-        UIP_CLIENT_SECRET = credentials('uipath-client-secret')
         
         // For Linux: Add CLI to PATH
         PATH = "${env.PATH}:${env.HOME}/.dotnet/tools"
@@ -112,27 +109,37 @@ pipeline {
                     
                     echo "Package created: ${env.PACKAGE_FILE}"
                     
-                    // Upload to Orchestrator
+                    // Upload to Orchestrator (single-quoted shell: secrets expanded at runtime, not by Groovy)
                     if (isUnix()) {
-                        sh """
-                            package=\$(find artifacts -name "*.zip" | head -n 1)
-                            uipcli solution upload-package "\$package" \\
-                              -U "${UIP_URL}" \\
-                              -T "${UIP_TENANT}" \\
-                              -A "${UIP_ORG}" \\
-                              -I "${UIP_CLIENT_ID}" \\
-                              -S "${UIP_CLIENT_SECRET}"
-                        """
+                        withCredentials([
+                            string(credentialsId: 'uipath-client-id', variable: 'UIP_CLIENT_ID'),
+                            string(credentialsId: 'uipath-client-secret', variable: 'UIP_CLIENT_SECRET')
+                        ]) {
+                            sh '''
+                                package=$(find artifacts -name "*.zip" | head -n 1)
+                                uipcli solution upload-package "$package" \
+                                  -U "$UIP_URL" \
+                                  -T "$UIP_TENANT" \
+                                  -A "$UIP_ORG" \
+                                  -I "$UIP_CLIENT_ID" \
+                                  -S "$UIP_CLIENT_SECRET"
+                            '''
+                        }
                     } else {
-                        bat """
-                            for %%i in (artifacts\\*.zip) do set PACKAGE=%%i
-                            uipcli solution upload-package "%PACKAGE%" ^
-                              -U "%UIP_URL%" ^
-                              -T "%UIP_TENANT%" ^
-                              -A "%UIP_ORG%" ^
-                              -I "%UIP_CLIENT_ID%" ^
-                              -S "%UIP_CLIENT_SECRET%"
-                        """
+                        withCredentials([
+                            string(credentialsId: 'uipath-client-id', variable: 'UIP_CLIENT_ID'),
+                            string(credentialsId: 'uipath-client-secret', variable: 'UIP_CLIENT_SECRET')
+                        ]) {
+                            bat '''
+                                for %%i in (artifacts\*.zip) do set PACKAGE=%%i
+                                uipcli solution upload-package "%PACKAGE%" ^
+                                  -U "%UIP_URL%" ^
+                                  -T "%UIP_TENANT%" ^
+                                  -A "%UIP_ORG%" ^
+                                  -I "%UIP_CLIENT_ID%" ^
+                                  -S "%UIP_CLIENT_SECRET%"
+                            '''
+                        }
                     }
                     
                     echo "Upload completed"
@@ -156,31 +163,41 @@ pipeline {
                     
                     // Note: Remove --deploymentParentFolder to deploy under Tenant root
                     if (isUnix()) {
-                        sh """
-                            uipcli solution deploy ${env.PROJECT_NAME} \\
-                              -v "${PACKAGE_VERSION}" \\
-                              -d ${env.PROJECT_NAME} \\
-                              -f ${env.PROJECT_NAME} \\
-                              --deploymentParentFolder "${DEPLOYMENT_PARENT_FOLDER}" \\
-                              -U "${UIP_URL}" \\
-                              -T "${UIP_TENANT}" \\
-                              -A "${UIP_ORG}" \\
-                              -I "${UIP_CLIENT_ID}" \\
-                              -S "${UIP_CLIENT_SECRET}"
-                        """
+                        withCredentials([
+                            string(credentialsId: 'uipath-client-id', variable: 'UIP_CLIENT_ID'),
+                            string(credentialsId: 'uipath-client-secret', variable: 'UIP_CLIENT_SECRET')
+                        ]) {
+                            sh '''
+                                uipcli solution deploy "$PROJECT_NAME" \
+                                  -v "$PACKAGE_VERSION" \
+                                  -d "$PROJECT_NAME" \
+                                  -f "$PROJECT_NAME" \
+                                  --deploymentParentFolder "$DEPLOYMENT_PARENT_FOLDER" \
+                                  -U "$UIP_URL" \
+                                  -T "$UIP_TENANT" \
+                                  -A "$UIP_ORG" \
+                                  -I "$UIP_CLIENT_ID" \
+                                  -S "$UIP_CLIENT_SECRET"
+                            '''
+                        }
                     } else {
-                        bat """
-                            uipcli solution deploy %PROJECT_NAME% ^
-                              -v "%PACKAGE_VERSION%" ^
-                              -d %PROJECT_NAME% ^
-                              -f %PROJECT_NAME% ^
-                              --deploymentParentFolder "%DEPLOYMENT_PARENT_FOLDER%" ^
-                              -U "%UIP_URL%" ^
-                              -T "%UIP_TENANT%" ^
-                              -A "%UIP_ORG%" ^
-                              -I "%UIP_CLIENT_ID%" ^
-                              -S "%UIP_CLIENT_SECRET%"
-                        """
+                        withCredentials([
+                            string(credentialsId: 'uipath-client-id', variable: 'UIP_CLIENT_ID'),
+                            string(credentialsId: 'uipath-client-secret', variable: 'UIP_CLIENT_SECRET')
+                        ]) {
+                            bat '''
+                                uipcli solution deploy %PROJECT_NAME% ^
+                                  -v "%PACKAGE_VERSION%" ^
+                                  -d %PROJECT_NAME% ^
+                                  -f %PROJECT_NAME% ^
+                                  --deploymentParentFolder "%DEPLOYMENT_PARENT_FOLDER%" ^
+                                  -U "%UIP_URL%" ^
+                                  -T "%UIP_TENANT%" ^
+                                  -A "%UIP_ORG%" ^
+                                  -I "%UIP_CLIENT_ID%" ^
+                                  -S "%UIP_CLIENT_SECRET%"
+                            '''
+                        }
                     }
                     
                     echo "SUCCESS: Deployment completed"

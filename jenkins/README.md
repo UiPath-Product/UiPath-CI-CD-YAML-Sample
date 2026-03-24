@@ -37,6 +37,8 @@ Add these credentials in Jenkins:
    - **ID:** `uipath-client-secret`
      - **Value:** Your Orchestrator Client Secret
 
+The **CLI** samples (`cli-simple.jenkinsfile`, `cli-multistage.jenkinsfile`) load these only inside **`withCredentials`** for upload/deploy steps—not via `environment { credentials() }`—to align with safer masking and scripting practices.
+
 **Optional for signing:**
    - **ID:** `uipath-cert-password`
      - **Value:** Certificate password
