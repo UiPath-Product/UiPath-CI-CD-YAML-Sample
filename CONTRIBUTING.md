@@ -12,7 +12,7 @@ Thank you for helping improve these samples for the UiPath community.
 
 - Samples stay copy-paste friendly with clear setup steps.
 - Pipelines use platform-native secret stores (GitHub Secrets, Azure DevOps secret variables, Jenkins credentials).
-- YAML should parse cleanly (validate locally with your editor or `yamllint` / PyYAML before opening a PR).
+- YAML should parse cleanly. On Windows, run `.\scripts\verify-local.ps1` (PyYAML + optional [actionlint](https://github.com/rhysd/actionlint)) before opening a PR.
 
 ## License
 
