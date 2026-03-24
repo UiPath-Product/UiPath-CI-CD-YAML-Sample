@@ -1,0 +1,87 @@
+# ============================================================================
+# AZURE DEVOPS - PLUGIN - SIMPLE (Easiest!)
+# ============================================================================
+# Perfect for: Absolute beginners, quickest setup
+# Complexity:  ⭐ Very Low - No scripting, uses UiPath tasks
+# Method:      UiPath Extension for Azure DevOps (plugin)
+# OS:          Any (agent handles it)
+# Jobs:        1 (everything in one job)
+#
+# What it does:
+# 1. Discovers .uipx in checkout folder
+# 2. Packs solution to Output/SolutionName/
+# 3. Uploads to Orchestrator
+# 4. Deploys
+#
+# Setup (2 minutes):
+# 1. Install "UiPath" extension from Azure DevOps Marketplace
+# 2. Create Service Connection: Project Settings → Service connections → New
+#    - Type: UiPath
+#    - Name: "UiPath-Orchestrator"
+#    - Orchestrator URL, Tenant, Client ID, Client Secret
+# 3. Copy this file to repo root as: azure-pipelines.yml
+# 4. Update SOLUTION_NAME to match your solution's internal name
+# 5. Run!
+#
+# Advantages over CLI:
+# - Simpler YAML (less code)
+# - Service connection manages credentials
+#
+# Note: This pipeline uses the UiPath extension for Azure DevOps, which is installed as a plugin.
+# Need CLI control or multistage? See: cli-simple.yml or plugin-multistage.yml
+# ============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: 'windows-latest'  # Can use any OS
+
+variables:
+  PACKAGE_VERSION: '1.0.$(Build.BuildId)'
+  UIP_CLI_VERSION: 'Windows.25.10.11'  # Change to match your desired CLI version
+  SOLUTION_NAME: 'YourSolutionName'  # Change to match your solution's internal name
+
+steps:
+  # ==========================================================================
+  # STEP 0: INSTALL UIPATH CLI
+  # ==========================================================================
+  - task: UiPathInstallPlatform@6
+    displayName: 'Install UiPath CLI'
+    inputs:
+      cliVersion: '$(UIP_CLI_VERSION)'
+
+  # ==========================================================================
+  # STEP 1: PACK SOLUTION
+  # ==========================================================================
+  - task: UiPathSolutionPack@6
+    displayName: 'Pack Solution'
+    inputs:
+      solutionPath: '$(System.DefaultWorkingDirectory)'
+      version: '$(PACKAGE_VERSION)'
+      outputPath: '$(Build.ArtifactStagingDirectory)/Output/$(SOLUTION_NAME)'
+
+  # ==========================================================================
+  # STEP 2: UPLOAD PACKAGE
+  # ==========================================================================
+  - task: UiPathSolutionUploadPackage@6
+    displayName: 'Upload Package to Orchestrator'
+    inputs:
+      orchestratorConnection: 'UiPath-Orchestrator'
+      solutionPackagePath: '$(Build.ArtifactStagingDirectory)/Output/$(SOLUTION_NAME)'
+
+  # ==========================================================================
+  # STEP 3: DEPLOY SOLUTION
+  # ==========================================================================
+  - task: UiPathSolutionDeploy@6
+    displayName: 'Deploy Solution'
+    inputs:
+      orchestratorConnection: 'UiPath-Orchestrator'
+      packageName: '$(SOLUTION_NAME)'
+      packageVersion: '$(PACKAGE_VERSION)'
+      deploymentName: '$(SOLUTION_NAME)'
+      deploymentFolderName: 'Shared'
+      # deploymentParentFolder: ''  # Optional: parent folder path
+

@@ -1,0 +1,125 @@
+// ============================================================================
+// JENKINS - CLI - SIMPLE (Beginner-Friendly)
+// ============================================================================
+// Perfect for: Getting started, development, testing
+// Complexity:  ⭐ Low - Copy, paste, configure, go!
+// Method:      UiPath CLI (dotnet tool install)
+// OS:          Windows (simplest for UiPath)
+// Stages:      1 (everything in one stage)
+//
+// What it does:
+// 1. Finds your .uipx solution file
+// 2. Packs it into a .zip package
+// 3. Uploads to Orchestrator
+// 4. Deploys
+//
+// Setup (10 minutes):
+// 1. Copy this file to repo root as: Jenkinsfile
+// 2. Create Jenkins credentials (Manage Jenkins → Credentials):
+//    - Secret text: uipath-client-id
+//    - Secret text: uipath-client-secret
+// 3. Create Pipeline job pointing to this Jenkinsfile
+// 4. Update environment variables below (UIP_URL, UIP_TENANT, UIP_ORG)
+// 5. Run the pipeline!
+//
+// Need cross-platform or multistage? See: cli-multistage.jenkinsfile
+// ============================================================================
+
+pipeline {
+    agent {
+        label 'windows'  // Use Windows agent. Change to 'linux' if needed.
+    }
+    
+    environment {
+        // Package versioning
+        PACKAGE_VERSION = "1.0.${BUILD_NUMBER}"
+        UIP_CLI_VERSION = '25.10.11'  // Change to match your desired CLI version
+        DEPLOYMENT_PARENT_FOLDER = 'Shared'  // Change to your target folder, or remove for Tenant root
+        
+        // Orchestrator connection details
+        UIP_URL = 'https://cloud.uipath.com/'
+        UIP_TENANT = 'DefaultTenant'
+        UIP_ORG = 'YourOrganization'
+        
+        // Credentials from Jenkins (use these credential IDs or update if you created different ones)
+        UIP_CLIENT_ID = credentials('uipath-client-id')
+        UIP_CLIENT_SECRET = credentials('uipath-client-secret')
+    }
+    
+    stages {
+        stage('Build & Deploy') {
+            steps {
+                script {
+                    // Install UiPath CLI
+                    bat "dotnet tool install --global UiPath.CLI.Windows --version %UIP_CLI_VERSION%"
+                    bat 'uipcli --version'
+                    
+                    // Find solution file
+                    def solution = bat(
+                        script: '@echo off & for /r %%i in (*.uipx) do @echo %%i',
+                        returnStdout: true
+                    ).trim().split('\n')[0]
+                    
+                    def projectName = solution.replaceAll('.*\\\\([^\\\\]+)\\.uipx', '$1')
+                    echo "Building project: ${projectName}"
+                    
+                    // Pack solution
+                    bat """
+                        REM --output: Output directory for package
+                        REM --version: Package version
+                        uipcli solution pack "${solution}" ^
+                          --output "%WORKSPACE%" ^
+                          --version "%PACKAGE_VERSION%"
+                    """
+                    
+                    // Find package
+                    def packageFile = bat(
+                        script: '@echo off & for %%i in (*.zip) do @echo %%i',
+                        returnStdout: true
+                    ).trim().split('\n')[0]
+                    
+                    // Upload to Orchestrator
+                    bat """
+                        uipcli solution upload-package "${packageFile}" ^
+                          -U "%UIP_URL%" ^
+                          -T "%UIP_TENANT%" ^
+                          -A "%UIP_ORG%" ^
+                          -I "%UIP_CLIENT_ID%" ^
+                          -S "%UIP_CLIENT_SECRET%"
+                    """
+                    
+                    // Deploy
+                    // Note: Remove --deploymentParentFolder to deploy under Tenant root
+                    bat """
+                        uipcli solution deploy ${projectName} ^
+                          -v "%PACKAGE_VERSION%" ^
+                          -d ${projectName} ^
+                          -f ${projectName} ^
+                          --deploymentParentFolder "%DEPLOYMENT_PARENT_FOLDER%" ^
+                          -U "%UIP_URL%" ^
+                          -T "%UIP_TENANT%" ^
+                          -A "%UIP_ORG%" ^
+                          -I "%UIP_CLIENT_ID%" ^
+                          -S "%UIP_CLIENT_SECRET%"
+                    """
+                    
+                    echo "SUCCESS: Deployment completed for ${projectName} v${PACKAGE_VERSION}"
+                }
+            }
+        }
+    }
+    
+    post {
+        success {
+            echo 'Pipeline completed successfully'
+        }
+        failure {
+            echo 'Pipeline failed. Check logs above'
+        }
+        always {
+            // Clean workspace (optional)
+            cleanWs()
+        }
+    }
+}
+

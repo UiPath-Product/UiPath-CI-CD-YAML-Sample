@@ -1,0 +1,126 @@
+# ============================================================================
+# AZURE DEVOPS - CLI - SIMPLE (Beginner-Friendly)
+# ============================================================================
+# Perfect for: Getting started, development, testing
+# Complexity:  ⭐ Low - Copy, paste, and go!
+# Method:      UiPath CLI (dotnet tool install)
+# OS:          Windows (simplest for UiPath)
+# Jobs:        1 (everything in one job)
+#
+# What it does:
+# 1. Finds your .uipx solution file
+# 2. Packs it into a .zip package
+# 3. Uploads to Orchestrator
+# 4. Deploys
+#
+# Setup (5 minutes):
+# 1. Copy this file to repo root as: azure-pipelines.yml
+# 2. Create pipeline in Azure DevOps pointing to this file
+# 3. Add pipeline variables (Pipelines → Edit → Variables):
+#    - UIP_URL (e.g., https://cloud.uipath.com/)
+#    - UIP_TENANT (e.g., DefaultTenant)
+#    - UIP_ORG (e.g., YourOrganization)
+#    - UIP_CLIENT_ID (from Orchestrator External App, mark as secret)
+#    - UIP_CLIENT_SECRET (from Orchestrator External App, mark as secret)
+# 4. Run the pipeline
+#
+# Need cross-platform or multistage? See: cli-multistage.yml
+# ============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: 'windows-latest'
+
+variables:
+  PACKAGE_VERSION: '1.0.$(Build.BuildId)'
+  UIP_CLI_VERSION: '25.10.11'  # Change to match your desired CLI version
+  DEPLOYMENT_PARENT_FOLDER: 'Shared'  # Change to your target folder, or remove for Tenant root
+
+steps:
+  - task: PowerShell@2
+    displayName: 'Install UiPath CLI'
+    inputs:
+      targetType: 'inline'
+      script: |
+        dotnet tool install --global UiPath.CLI.Windows --version $(UIP_CLI_VERSION) 
+        uipcli --version
+
+  - task: PowerShell@2
+    displayName: 'Build, Upload & Deploy'
+    inputs:
+      targetType: 'inline'
+      script: |
+        # STEP 1: Find solution file
+        $solution = Get-ChildItem -Filter "*.uipx" -Recurse | Select-Object -First 1
+        
+        if (-not $solution) {
+          Write-Error "ERROR: No .uipx file found in repository"
+          exit 1
+        }
+        
+        Write-Host "Found solution: $($solution.FullName)"
+        Write-Host "Solution directory: $($solution.Directory.FullName)"
+        
+        # STEP 2: Pack solution
+        Write-Host "Packing solution..."
+        uipcli solution pack $solution.FullName `
+          --output $env:BUILD_ARTIFACT_DIR `
+          --version $env:PACKAGE_VERSION
+        
+        # Find the actual packed ZIP
+        $package = Get-ChildItem $env:BUILD_ARTIFACT_DIR -Filter "*.zip" | Select-Object -First 1
+        
+        if (-not $package) {
+          Write-Error "ERROR: No package created after packing"
+          exit 1
+        }
+        
+        # Extract solution name from package filename (remove _VERSION)
+        $project = $package.BaseName -replace "_$env:PACKAGE_VERSION`$", ''
+        
+        Write-Host "Package created: $($package.Name)"
+        Write-Host "Detected solution name: $project"
+        
+        # STEP 3: Upload package to Orchestrator
+        Write-Host "Uploading package: $($package.Name)"
+        
+        uipcli solution upload-package $package.FullName `
+          -U $env:UIP_URL `
+          -T $env:UIP_TENANT `
+          -A $env:UIP_ORG `
+          -I $env:UIP_CLIENT_ID `
+          -S $env:UIP_CLIENT_SECRET
+        
+        Write-Host "Upload completed"
+        
+        # STEP 4: Deploy solution
+        Write-Host "Deploying solution: $project"
+        
+        # Note: Remove --deploymentParentFolder to deploy under Tenant root
+        uipcli solution deploy $project `
+          -v $env:PACKAGE_VERSION `
+          -d $project `
+          -f $project `
+          --deploymentParentFolder $env:DEPLOYMENT_PARENT_FOLDER `
+          -U $env:UIP_URL `
+          -T $env:UIP_TENANT `
+          -A $env:UIP_ORG `
+          -I $env:UIP_CLIENT_ID `
+          -S $env:UIP_CLIENT_SECRET
+        
+        Write-Host "Deploy completed"
+      
+    env:
+      UIP_URL: $(UIP_URL)
+      UIP_TENANT: $(UIP_TENANT)
+      UIP_ORG: $(UIP_ORG)
+      UIP_CLIENT_ID: $(UIP_CLIENT_ID)
+      UIP_CLIENT_SECRET: $(UIP_CLIENT_SECRET)
+      PACKAGE_VERSION: $(PACKAGE_VERSION)
+      DEPLOYMENT_PARENT_FOLDER: $(DEPLOYMENT_PARENT_FOLDER)
+      BUILD_ARTIFACT_DIR: $(Build.ArtifactStagingDirectory)
+
