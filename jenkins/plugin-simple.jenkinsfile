@@ -1,0 +1,96 @@
+// ============================================================================
+// JENKINS - PLUGIN - SIMPLE (Easiest!)
+// ============================================================================
+// Perfect for: Absolute beginners, quickest setup
+// Complexity:  ⭐ Very Low - No scripting, uses UiPath plugin steps
+// Method:      UiPath Plugin for Jenkins
+// OS:          Any (plugin handles it)
+// Stages:      1 (everything in one stage)
+//
+// What it does:
+// 1. Packs your solution
+// 2. Uploads to Orchestrator
+// 3. Deploys
+//
+// Setup (5 minutes):
+// 1. Install "UiPath" plugin from Jenkins Plugin Manager
+// 2. Configure Orchestrator connection:
+//    Manage Jenkins → Configure System → UiPath section
+//    - Add Orchestrator URL, Tenant, Folder
+//    - Add Credentials (Client ID + Secret)
+// 3. Copy this file to repo root as: Jenkinsfile
+// 4. Update paths below
+// 5. Run!
+//
+// Advantages over CLI:
+// - No .NET/CLI installation needed
+// - Simpler Jenkinsfile (less scripting)
+// - Plugin manages CLI versions
+// - Works on any agent OS
+//
+// Need CLI control or multistage? See: cli-simple.jenkinsfile or plugin-multistage.jenkinsfile
+// ============================================================================
+
+pipeline {
+    agent any  // Works on any agent
+    
+    environment {
+        PACKAGE_VERSION = "1.0.${BUILD_NUMBER}"
+        SOLUTION_NAME = 'YourSolutionName'
+    }
+    
+    stages {
+        stage('Build & Deploy') {
+            steps {
+                script {
+                    // ==============================================================
+                    // STEP 1: PACK SOLUTION
+                    // ==============================================================
+                    UiPathPack(
+                        outputPath: "${WORKSPACE}/Output",
+                        projectJsonPath: "${WORKSPACE}/${SOLUTION_NAME}.uipx",
+                        version: "${PACKAGE_VERSION}",
+                        useOrchestrator: false
+                    )
+                    
+                    // ==============================================================
+                    // STEP 2: UPLOAD PACKAGE TO ORCHESTRATOR
+                    // ==============================================================
+                    UiPathUploadPackage(
+                        packagePath: "${WORKSPACE}/Output/*.nupkg",
+                        orchestratorAddress: 'https://cloud.uipath.com/',
+                        orchestratorTenant: 'DefaultTenant',
+                        credentials: UserPassword('uipath-client-id', 'uipath-client-secret')
+                    )
+                    
+                    // ==============================================================
+                    // STEP 3: DEPLOY SOLUTION
+                    // ==============================================================
+                    UiPathDeploy(
+                        packagePath: "${WORKSPACE}/Output",
+                        orchestratorAddress: 'https://cloud.uipath.com/',
+                        orchestratorTenant: 'DefaultTenant',
+                        folderName: 'Shared',
+                        credentials: UserPassword('uipath-client-id', 'uipath-client-secret'),
+                        entryPointPaths: "${SOLUTION_NAME}"
+                    )
+                    
+                    echo "SUCCESS: Deployed ${SOLUTION_NAME} v${PACKAGE_VERSION}"
+                }
+            }
+        }
+    }
+    
+    post {
+        success {
+            echo 'Pipeline completed successfully'
+        }
+        failure {
+            echo 'Pipeline failed. Check logs above'
+        }
+        always {
+            cleanWs()
+        }
+    }
+}
+

@@ -1,0 +1,119 @@
+# ============================================================================
+# GITHUB ACTIONS - CLI - SIMPLE (Beginner-Friendly)
+# ============================================================================
+# Perfect for: Getting started, development, testing
+# Complexity:  ⭐ Low - Copy, paste, and go!
+# Method:      UiPath CLI (dotnet tool install)
+# OS:          Windows (simplest for UiPath)
+# Jobs:        1 (everything in one job)
+#
+# What it does:
+# 1. Finds your .uipx solution file
+# 2. Packs it into a .zip package
+# 3. Uploads to Orchestrator
+# 4. Deploys
+#
+# Setup:
+# 1. Copy this file to: .github/workflows/uipath.yml
+# 2. Add GitHub Secrets (Settings → Secrets and variables → Actions):
+#    - UIP_CLIENT_ID (from Orchestrator External App)
+#    - UIP_CLIENT_SECRET (from Orchestrator External App)
+# 3. Add GitHub Variables (Settings → Secrets and variables → Actions → Variables):
+#    - UIP_URL (e.g., https://cloud.uipath.com/)
+#    - UIP_TENANT (your tenant name)
+#    - UIP_ORG (your organization/account name)
+# 4. Push to main branch
+# 5. Watch it run in the Actions tab!
+#
+# Need cross-platform or multistage? See: multistage.yml
+# ============================================================================
+
+name: UiPath-Simple
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  PACKAGE_VERSION: "1.0.${{ github.run_number }}"
+  UIP_CLI_VERSION: "25.10.11"  # Change to match your desired CLI version
+  DEPLOYMENT_PARENT_FOLDER: "Shared"  # Change to your target folder, or remove for Tenant root
+  
+  # Orchestrator connection details (from GitHub Variables/Secrets)
+  UIP_URL: ${{ vars.UIP_URL }}
+  UIP_TENANT: ${{ vars.UIP_TENANT }}
+  UIP_ORG: ${{ vars.UIP_ORG }}
+  # Note: CLIENT_ID and CLIENT_SECRET are accessed via secrets.* in the workflow steps
+
+jobs:
+  deploy:
+    name: Build & Deploy
+    runs-on: windows-latest
+    
+    steps:
+      # Pinned full commit SHA (not a tag). Bump from https://github.com/actions/checkout/releases when upgrading.
+      - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
+
+      - name: Install UiPath CLI
+        run: dotnet tool install --global UiPath.CLI.Windows --version $env:UIP_CLI_VERSION
+
+      - name: Build, Upload & Deploy
+        run: |
+          # STEP 1: Find solution file
+          $solution = Get-ChildItem -Filter "*.uipx" -Recurse | Select-Object -First 1
+          
+          if (-not $solution) {
+            Write-Error "ERROR: No .uipx file found in repository"
+            exit 1
+          }
+          
+          Write-Host "Found solution: $($solution.FullName)"
+          Write-Host "Solution directory: $($solution.Directory.FullName)"
+          
+          # STEP 2: Pack solution
+          Write-Host "Packing solution..."
+          uipcli solution pack $solution.FullName `
+            --output "$env:GITHUB_WORKSPACE" `
+            --version "$env:PACKAGE_VERSION"
+          
+          # Find the actual packed ZIP and extract solution name from it
+          $package = Get-ChildItem -Filter "*.zip" | Select-Object -First 1
+          
+          if (-not $package) {
+            Write-Error "ERROR: No package created after packing"
+            exit 1
+          }
+          
+          # Extract solution name from package filename (remove _VERSION)
+          $project = $package.BaseName -replace "_$env:PACKAGE_VERSION`$", ''
+          
+          Write-Host "Package created: $($package.Name)"
+          Write-Host "Detected solution name: $project"
+          
+          # STEP 3: Upload package to Orchestrator
+          Write-Host "Uploading package to Orchestrator..."
+          uipcli solution upload-package $package.FullName `
+            -U "${{ env.UIP_URL }}" `
+            -T "${{ env.UIP_TENANT }}" `
+            -A "${{ env.UIP_ORG }}" `
+            -I "${{ secrets.UIP_CLIENT_ID }}" `
+            -S "${{ secrets.UIP_CLIENT_SECRET }}"
+          
+          Write-Host "Upload completed"
+          
+          # STEP 4: Deploy solution
+          Write-Host "Deploying solution: $project"
+          uipcli solution deploy $project `
+            -v "$env:PACKAGE_VERSION" `
+            -d $project `
+            -f $project `
+            --deploymentParentFolder "$env:DEPLOYMENT_PARENT_FOLDER" `
+            -U "${{ env.UIP_URL }}" `
+            -T "${{ env.UIP_TENANT }}" `
+            -A "${{ env.UIP_ORG }}" `
+            -I "${{ secrets.UIP_CLIENT_ID }}" `
+            -S "${{ secrets.UIP_CLIENT_SECRET }}"
+          
+          Write-Host "SUCCESS: Deployment completed successfully!"
+

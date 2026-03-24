@@ -1,0 +1,184 @@
+# ============================================================================
+# AZURE DEVOPS - CLI - MULTISTAGE (Production-Ready, Cross-Platform)
+# ============================================================================
+# Perfect for: Production deployments, environment approvals
+# Complexity:  ⭐⭐⭐ Advanced - Production with approval gates
+# Method:      UiPath CLI (dotnet tool install)
+# OS:          Windows, Linux (you choose)
+# Stages:      2 (Build & Upload → Deploy)
+#
+# What it does:
+# 1. Build & Upload: Installs CLI, packs solution, uploads to Orchestrator
+# 2. Deploy: Deploys solution
+#
+# Setup:
+# 1. Copy this file to repo root as: azure-pipelines.yml
+# 2. Create pipeline in Azure DevOps pointing to this file
+# 3. Add pipeline variables (Pipelines → Edit → Variables):
+#    - UIP_URL (e.g., https://cloud.uipath.com/)
+#    - UIP_TENANT (e.g., DefaultTenant)
+#    - UIP_ORG (e.g., YourOrganization)
+#    - UIP_CLIENT_ID (from Orchestrator External App, mark as secret)
+#    - UIP_CLIENT_SECRET (from Orchestrator External App, mark as secret)
+# 4. Run the pipeline
+#
+# OS Selection: Change vmImage in each stage (windows-latest, ubuntu-latest, macos-latest)
+# All scripts use bash for cross-platform compatibility with auto OS detection
+# ============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+
+variables:
+  PACKAGE_VERSION: '1.0.$(Build.BuildId)'
+  UIP_CLI_VERSION: '25.10.11'  # Change to match your desired CLI version
+  DEPLOYMENT_PARENT_FOLDER: 'Shared'  # Change to your target folder, or remove for Tenant root
+
+stages:
+  # ==========================================================================
+  # STAGE 1: BUILD & UPLOAD
+  # ==========================================================================
+  - stage: Build
+    displayName: 'Build & Upload'
+    
+    # ========================================================================
+    # CHOOSE YOUR OS HERE (all scripts use bash for cross-platform support):
+    # ========================================================================
+    pool:
+      vmImage: 'ubuntu-latest'  # Change to: windwos-latest, macos-latest, etc.
+    
+    jobs:
+      - job: PackAndUpload
+        displayName: 'Pack & Upload to Orchestrator'
+        steps:
+          - bash: |
+              # Auto-detect OS and install appropriate CLI
+              if [[ "$AGENT_OS" == "Windows_NT" ]]; then
+                echo "Installing UiPath CLI for Windows..."
+                dotnet tool install --global UiPath.CLI.Windows --version $(UIP_CLI_VERSION)
+              elif [[ "$AGENT_OS" == "Darwin" ]]; then
+                echo "Installing UiPath CLI for macOS..."
+                dotnet tool install --global UiPath.CLI.macOS --version $(UIP_CLI_VERSION) 
+              else
+                echo "Installing UiPath CLI for Linux..."
+                dotnet tool install --global UiPath.CLI.Linux --version $(UIP_CLI_VERSION)
+              fi
+              uipcli --version
+            displayName: 'Install UiPath CLI'
+
+          - bash: |
+              # STEP 1: Find solution file
+              solution=$(find . -name "*.uipx" | head -n 1)
+              
+              if [ -z "$solution" ]; then
+                echo "ERROR: No .uipx file found in repository"
+                exit 1
+              fi
+              
+              echo "Found solution: $solution"
+              echo "Solution directory: $(dirname "$solution")"
+              
+              # STEP 2: Pack solution
+              echo "Packing solution..."
+              uipcli solution pack "$solution" \
+                --output "$BUILD_ARTIFACT_DIR" \
+                --version "$PACKAGE_VERSION"
+              
+              # STEP 3: Find the actual packed ZIP
+              package=$(find "$BUILD_ARTIFACT_DIR" -name "*.zip" | head -n 1)
+              
+              if [ -z "$package" ]; then
+                echo "ERROR: No package created after packing"
+                exit 1
+              fi
+              
+              # Extract solution name from actual package filename (remove _VERSION.zip)
+              packageFile=$(basename "$package")
+              projectName="${packageFile%_${PACKAGE_VERSION}.zip}"
+              
+              echo "Package created: $packageFile"
+              echo "Detected solution name: $projectName"
+              
+              # Export project name for next stages
+              echo "##vso[task.setvariable variable=projectName;isOutput=true]$projectName"
+            displayName: 'Pack Solution'
+            name: pack
+            env:
+              PACKAGE_VERSION: $(PACKAGE_VERSION)
+              BUILD_ARTIFACT_DIR: $(Build.ArtifactStagingDirectory)
+
+          - bash: |
+              # Find the package
+              package=$(find "$BUILD_ARTIFACT_DIR" -name "*.zip" | head -n 1)
+              
+              echo "Uploading package: $(basename "$package")"
+              
+              uipcli solution upload-package "$package" \
+                -U "$UIP_URL" \
+                -T "$UIP_TENANT" \
+                -A "$UIP_ORG" \
+                -I "$UIP_CLIENT_ID" \
+                -S "$UIP_CLIENT_SECRET"
+              
+              echo "Upload completed"
+            displayName: 'Upload to Orchestrator'
+            env:
+              UIP_URL: $(UIP_URL)
+              UIP_TENANT: $(UIP_TENANT)
+              UIP_ORG: $(UIP_ORG)
+              UIP_CLIENT_ID: $(UIP_CLIENT_ID)
+              UIP_CLIENT_SECRET: $(UIP_CLIENT_SECRET)
+              BUILD_ARTIFACT_DIR: $(Build.ArtifactStagingDirectory)
+
+  # ==========================================================================
+  # STAGE 2: DEPLOY
+  # ==========================================================================
+  - stage: Deploy
+    displayName: 'Deploy Solution'
+    dependsOn: Build
+    variables:
+      projectName: $[ stageDependencies.Build.PackAndUpload.outputs['pack.projectName'] ]
+    pool:
+      vmImage: 'ubuntu-latest'  # Can be different OS from Build stage
+    
+    jobs:
+      - job: DeploySolution
+        displayName: 'Deploy Solution'
+        steps:
+          - bash: |
+              dotnet tool install --global UiPath.CLI.Linux --version $(UIP_CLI_VERSION) 
+            displayName: 'Install UiPath CLI'
+
+          - bash: |
+              project="$PROJECT_NAME"
+              
+              echo "Deploying solution: $project"
+              echo "Version: $PACKAGE_VERSION"
+              echo "Folder: $project"
+              echo "Parent: $DEPLOYMENT_PARENT_FOLDER"
+              
+              # Note: Remove --deploymentParentFolder to deploy under Tenant root
+              uipcli solution deploy $project \
+                -v "$PACKAGE_VERSION" \
+                -d $project \
+                -f $project \
+                --deploymentParentFolder "$DEPLOYMENT_PARENT_FOLDER" \
+                -U "$UIP_URL" \
+                -T "$UIP_TENANT" \
+                -A "$UIP_ORG" \
+                -I "$UIP_CLIENT_ID" \
+                -S "$UIP_CLIENT_SECRET"
+              
+              echo "SUCCESS: Deployment completed successfully"
+            displayName: 'Deploy Solution'
+            env:
+              PROJECT_NAME: $(projectName)
+              PACKAGE_VERSION: $(PACKAGE_VERSION)
+              DEPLOYMENT_PARENT_FOLDER: $(DEPLOYMENT_PARENT_FOLDER)
+              UIP_URL: $(UIP_URL)
+              UIP_TENANT: $(UIP_TENANT)
+              UIP_ORG: $(UIP_ORG)
+              UIP_CLIENT_ID: $(UIP_CLIENT_ID)
+              UIP_CLIENT_SECRET: $(UIP_CLIENT_SECRET)
