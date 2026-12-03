@@ -1,0 +1,504 @@
+# ============================================================================
+# GITHUB ACTIONS - TROUBLESHOOT - DAILY SUMMARY (Once or twice a day, one summary issue)
+# ============================================================================
+# In short:    Once a day (or twice), GitHub collects every job that failed since the last
+#              run, groups them by problem, investigates the biggest ones, and opens ONE
+#              summary issue: a table of all failures plus the root-cause reports.
+#              Optionally also draft pull requests with proposed code fixes, and a Jira ticket.
+# Perfect for: A daily overview of everything that failed, without any relay or webhook
+# Complexity:  ⭐ Low - one read-only external application in UiPath, plus GitHub secrets
+#              and variables. No webhook or relay needed.
+# Method:      UiPath CLI (uip) to list failed jobs + Claude Code and the
+#              uipath-troubleshoot skill to investigate them
+# Runs on:     GitHub-hosted runner (ubuntu-latest): a temporary machine GitHub
+#              provides for each run. Nothing to install on your own computer
+#              (Windows, Mac or Linux), and no robot needed: the investigation
+#              only reads from Orchestrator.
+# Jobs:        1
+#
+# What it does:
+# 1. Runs on a schedule (default: every day at 06:00 UTC)
+# 2. Lists the jobs that faulted and the transactions (queue items) that failed in the last
+#    LOOKBACK_HOURS, in every folder the read-only external application can see. A failed
+#    transaction counts even when its job ended Successful (for example a REFramework process)
+# 3. Groups them: same process + same error = one problem
+# 4. If nothing failed, it stops here (no Claude usage)
+# 5. Investigates the biggest groups (at most MAX_INVESTIGATIONS per run) with the
+#    uipath-troubleshoot skill, skipping processes that already have an open issue
+# 6. Opens ONE summary issue: a table of all failures, plus the root-cause reports
+# 7. Optional: for each investigated problem whose fix is a code change, opens a draft pull request
+# 8. Optional: creates one Jira ticket for the summary
+#
+# How often it runs - change the cron line under "schedule" below (times are UTC):
+#   Once a day at 06:00:          - cron: "0 6 * * *"      and LOOKBACK_HOURS: "24"
+#   Twice a day, 06:00 and 18:00: - cron: "0 6,18 * * *"   and LOOKBACK_HOURS: "12"
+#   Weekdays only at 06:00:       - cron: "0 6 * * 1-5"    and LOOKBACK_HOURS: "24"
+#   Keep LOOKBACK_HOURS equal to the time between runs, so every failure is seen once.
+#   Note: GitHub can start scheduled runs a few minutes late.
+#
+# Setup:
+# 1. Copy this file to: .github/workflows/uipath-troubleshoot-daily-summary.yml
+# 2. Create a separate external application in Orchestrator with READ-ONLY scopes, e.g.:
+#      OR.Jobs.Read OR.Folders.Read OR.Execution.Read OR.Monitoring.Read
+#      OR.Queues.Read OR.Robots.Read OR.Machines.Read OR.Assets.Read
+#    Tip: you can also create it with the UiPath CLI (`uip admin external-apps create`)
+#    or by asking a coding agent with the UiPath skills. See TROUBLESHOOT-SAMPLES.md.
+#    The app sees the folders it has access to (personal workspaces are not included).
+# 3. Add GitHub Secrets (Settings → Secrets and variables → Actions):
+#    - UIP_TROUBLESHOOT_CLIENT_ID / UIP_TROUBLESHOOT_CLIENT_SECRET (read-only app)
+#    - ANTHROPIC_API_KEY, or CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`)
+# 4. Add GitHub Variables (Settings → Secrets and variables → Actions → Variables):
+#    - UIP_URL                  (e.g., https://cloud.uipath.com/)
+#    - UIP_TENANT               (your tenant name)
+#    - UIP_TROUBLESHOOT_SCOPES  (the read-only scopes above, space-separated)
+#    - UIP_WATCH_PROCESSES      (optional: comma-separated process names; unset = all)
+# 5. Optional - draft pull requests with proposed code fixes (process source must be in this repo):
+#    - Variable TROUBLESHOOT_FIX_PR = true
+#    - Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"
+# 6. Optional - Jira ticket for each summary:
+#    - Variables JIRA_BASE_URL (e.g., https://your-site.atlassian.net), JIRA_PROJECT_KEY,
+#      and JIRA_ISSUE_TYPE (optional, default Bug)
+#    - Secrets JIRA_EMAIL and JIRA_API_TOKEN (https://id.atlassian.com/manage-profile/security/api-tokens)
+# 7. Test it now: Actions → UiPath-Troubleshoot-Daily-Summary → Run workflow
+#    (tick "dry run" to only list and group, without Claude and without an issue)
+# ============================================================================
+
+name: UiPath-Troubleshoot-Daily-Summary
+
+on:
+  schedule:
+    - cron: "0 6 * * *"   # every day at 06:00 UTC. Twice a day: "0 6,18 * * *" (and LOOKBACK_HOURS: "12")
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "Look back this many hours"
+        default: "24"
+      dry_run:
+        description: "Only list and group the failures (no Claude, no issue)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write        # only used when TROUBLESHOOT_FIX_PR is true (push the fix branches)
+  pull-requests: write   # only used when TROUBLESHOOT_FIX_PR is true (open the draft PRs)
+  issues: write
+
+concurrency:
+  group: uipath-troubleshoot-daily-summary
+  cancel-in-progress: false
+
+env:
+  LOOKBACK_HOURS: ${{ inputs.hours || '24' }}  # scheduled runs use '24'; set '12' if you run twice a day
+  MAX_INVESTIGATIONS: "3"                      # cap on Claude investigations per run (cost and time)
+  CHECK_QUEUE_ITEMS: "true"                    # also look for failed transactions (queue items); "false" = faulted jobs only
+  QUEUE_ITEM_EXCEPTIONS: "ApplicationException"  # add ",BusinessException" to also investigate business exceptions
+  DEDUP_HOURS: "24"                            # a process with an open issue younger than this isn't re-investigated
+  DRY_RUN: ${{ inputs.dry_run || 'false' }}
+  UIP_NPM_VERSION: "1.206.0"        # @uipath/cli (uip). Not the uipcli dotnet tool used by the CI/CD samples.
+  CLAUDE_CODE_VERSION: "2.1.332"    # @anthropic-ai/claude-code
+  UIP_URL: ${{ vars.UIP_URL }}
+  UIP_TENANT: ${{ vars.UIP_TENANT }}
+  UIP_TROUBLESHOOT_SCOPES: ${{ vars.UIP_TROUBLESHOOT_SCOPES }}
+  WATCH_PROCESSES: ${{ vars.UIP_WATCH_PROCESSES }}
+  FIX_PR: ${{ vars.TROUBLESHOOT_FIX_PR }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  # The GitHub token is given only to the steps that need it, never to the investigation step
+
+jobs:
+  daily-summary:
+    name: Find and investigate failed jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      # Pinned full commit SHA (not a tag). Bump from https://github.com/actions/checkout/releases when upgrading.
+      # Checking out lets the skill read the process source if you keep it in this repository.
+      # persist-credentials: false keeps the GitHub token out of .git/config, where the agent could read it.
+      - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
+        with:
+          persist-credentials: false
+
+      # Pinned full commit SHA for v7.1.0. Bump from https://github.com/actions/setup-node/releases when upgrading.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+
+      - name: Install UiPath CLI
+        run: |
+          # Files this workflow writes, so they are never mistaken for a code fix
+          printf '%s\n' folders.json perfolder/ groups.json tracked.json t.json plan.json summary.md reports/ queueitems/ failed-items.json item-processes.json \
+            pr.md pr-links.txt comment.md jira.json jira-response.json jira-description.txt >> .git/info/exclude
+          echo "scratch/" >> .git/info/exclude
+          npm install -g "@uipath/cli@$UIP_NPM_VERSION"
+          # The first `uip or` call on a fresh runner can self-update and exit non-zero, so warm it up
+          uip or --help >/dev/null 2>&1 || true
+
+      - name: Log in to Orchestrator (read-only external app)
+        env:
+          UIP_ID: ${{ secrets.UIP_TROUBLESHOOT_CLIENT_ID }}
+          UIP_SECRET: ${{ secrets.UIP_TROUBLESHOOT_CLIENT_SECRET }}
+        run: |
+          # env.NAME tells uip to read the value from that environment variable, so secrets never appear in the command line
+          uip login --authority "${UIP_URL%/}" --tenant "$UIP_TENANT" \
+            --client-id env.UIP_ID --client-secret env.UIP_SECRET \
+            --scope "$UIP_TROUBLESHOOT_SCOPES" \
+            --output json --output-filter "{Organization:UipathOrganizationName,Tenant:UipathTenantName}"
+
+      - name: List and group failed jobs
+        id: group
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SINCE=$(date -u -d "$LOOKBACK_HOURS hours ago" +%Y-%m-%dT%H:%M:%SZ)
+          echo "SINCE=$SINCE" >> "$GITHUB_ENV"
+
+          # External applications can't list jobs across all folders in one call, so go folder by folder
+          uip or folders list --all --limit 500 --output json > folders.json
+          jq -e '.Result == "Success"' folders.json >/dev/null || { echo "::error::Could not list folders: $(head -c 300 folders.json)"; exit 1; }
+          echo "Folders: $(jq -r '[.Data[] | .FullyQualifiedName // .Name] | join(", ")' folders.json)"
+
+          mkdir -p perfolder
+          for KEY in $(jq -r '.Data[].Key' folders.json); do
+            # --ended-after: a job that started before the window but failed inside it is included
+            uip or jobs list --folder-key "$KEY" --state Faulted --ended-after "$SINCE" \
+              --limit 1000 --all-fields --output json > "perfolder/$KEY.json" 2>/dev/null || true
+            jq -e '.Result == "Success"' "perfolder/$KEY.json" >/dev/null 2>&1 || echo '{"Data":[]}' > "perfolder/$KEY.json"
+          done
+          # Failed transactions (queue items). A REFramework-style job often ends Successful even when
+          # its items fail, so looking at faulted jobs alone would miss these.
+          if [ "$CHECK_QUEUE_ITEMS" = "true" ]; then
+            mkdir -p queueitems
+            for KEY in $(jq -r '.Data[].Key' folders.json); do
+              uip or queue-items list --folder-key "$KEY" --status Failed --sort-by "EndProcessing desc" \
+                --limit 100 --all-fields --output json > "queueitems/$KEY.json" 2>/dev/null || true
+              jq -e '.Result == "Success"' "queueitems/$KEY.json" >/dev/null 2>&1 || echo '{"Data":[]}' > "queueitems/$KEY.json"
+            done
+            jq -s --arg since "$SINCE" --arg types "$QUEUE_ITEM_EXCEPTIONS" '
+              ($types | split(",") | map(gsub("^ +| +$"; ""))) as $t
+              | [.[] | .Data // [] | .[]] | unique_by(.Key)
+              | map(select((.EndProcessing // "") >= $since and ((.ProcessingExceptionType // "") as $x | any($t[]; . == $x))))' \
+              queueitems/*.json > failed-items.json
+            # A queue item doesn't name its process: take it from the job that processed it (ExecutorJobKey)
+            echo '{}' > item-processes.json
+            for JK in $(jq -r '[.[].ExecutorJobKey // empty] | unique | .[]' failed-items.json); do
+              P=$(uip or jobs get "$JK" --output json 2>/dev/null | jq -r '.Data | if type == "array" then .[0] else . end | .ReleaseName // empty' || true)
+              jq --arg k "$JK" --arg p "$P" '. + {($k): $p}' item-processes.json > t.json && mv t.json item-processes.json
+            done
+            # Same shape as a job, so the rest of the workflow treats both alike
+            jq --slurpfile p item-processes.json '{Data: map({
+                Key, Kind: "queue item", ExecutorJobKey, Reference,
+                Queue: (.QueueDefinition.Name // ""),
+                ReleaseName: ((($p[0][.ExecutorJobKey // ""]) // "") as $n | if $n != "" then $n else (.QueueDefinition.Name // "unknown") end),
+                OrganizationUnitFullyQualifiedName,
+                Info: (.Error.Title // .ProcessingException.Reason // ""),
+                EndTime: .EndProcessing })}' failed-items.json > perfolder/queue-items.json
+            echo "Failed transactions ($QUEUE_ITEM_EXCEPTIONS) since $SINCE: $(jq length failed-items.json)"
+          fi
+
+          # Group: same process + same first line of the error (ids and numbers removed) = one problem
+          jq -s --arg watch "$WATCH_PROCESSES" '
+            def title: (.Info // "" | tostring) as $i
+              | (if ($i | startswith("{")) then (try ($i | fromjson | .Title // .Detail // $i) catch $i) else $i end)
+              | tostring | gsub("\r"; "") | split("\n") | map(select(test("[^[:space:]]"))) | (.[0] // "(no error message)") | .[:200];
+            def norm: ascii_downcase
+              | gsub("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"; "<id>")
+              | gsub("[0-9]+"; "<n>");
+            ($watch | split(",") | map(gsub("^ +| +$"; "") | ascii_downcase) | map(select(. != ""))) as $w
+            | map(.Data // []) | add // [] | unique_by(.Key)
+            | map(select(($w | length) == 0 or ((.ReleaseName // "" | ascii_downcase) as $p | any($w[]; . == $p))))
+            | group_by([.ReleaseName, (title | norm)])
+            | map((max_by(.EndTime // .CreationTime)) as $latest | {
+                process: $latest.ReleaseName,
+                folder: ($latest.OrganizationUnitFullyQualifiedName // ""),
+                error: ($latest | title),
+                count: length,
+                latest_key: $latest.Key,
+                latest_kind: ($latest.Kind // "job"),
+                latest_job: ($latest.ExecutorJobKey // null),
+                latest_queue: ($latest.Queue // null),
+                latest_reference: ($latest.Reference // null),
+                kinds: (map(.Kind // "job") | unique),
+                keys: (map(.Key) | .[:10])
+              })
+            | sort_by(-.count)' perfolder/*.json > groups.json
+
+          TOTAL=$(jq '[.[].count] | add // 0' groups.json)
+          echo "total=$TOTAL" >> "$GITHUB_OUTPUT"
+          echo "groups=$(jq length groups.json)" >> "$GITHUB_OUTPUT"
+          echo "Failures (faulted jobs and failed transactions) since $SINCE: $TOTAL in $(jq length groups.json) groups"
+
+          # Skip processes that already have an open troubleshoot issue (from this workflow or troubleshoot-polling.yml)
+          TRACK_SINCE=$(date -u -d "$DEDUP_HOURS hours ago" +%Y-%m-%dT%H:%M:%SZ)
+          echo "{}" > tracked.json
+          for P in $(jq -r '.[].process | @base64' groups.json | sort -u); do
+            PROC=$(echo "$P" | base64 -d)
+            NUM=$(gh issue list --label "process: ${PROC:0:40}" --state open --limit 20 --json number,createdAt \
+                  --jq "[.[] | select(.createdAt >= \"$TRACK_SINCE\")] | sort_by(.createdAt) | last | .number // empty")
+            if [ -n "$NUM" ]; then
+              jq --arg p "$PROC" --argjson n "$NUM" '. + {($p): $n}' tracked.json > t.json && mv t.json tracked.json
+            fi
+          done
+          jq --slurpfile t tracked.json --argjson max "$MAX_INVESTIGATIONS" '
+            map(. + {tracked: $t[0][.process]})
+            | (map(select(.tracked == null)) | .[:$max] | map(.latest_key)) as $pick
+            | map(. + {investigate: ((.latest_key as $k | $pick | index($k)) != null)})' groups.json > plan.json
+          echo "To investigate now: $(jq '[.[] | select(.investigate)] | length' plan.json)"
+
+      - name: Install Claude Code and UiPath skills
+        if: steps.group.outputs.total != '0' && env.DRY_RUN != 'true'
+        run: |
+          npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          uip skills install --agent claude
+
+      # This step gets no GitHub or Jira token: the agent only needs Claude and the read-only uip login.
+      # With TROUBLESHOOT_FIX_PR, each proposed source change is committed to a local branch here,
+      # and pushed after the summary issue exists.
+      - name: Investigate the biggest groups
+        if: steps.group.outputs.total != '0' && env.DRY_RUN != 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::error::Set the ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN secret."
+            exit 1
+          fi
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && unset ANTHROPIC_API_KEY
+          mkdir -p scratch   # the agent's scratch folder (kept out of git)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BASE_REF=$(git symbolic-ref --short -q HEAD || git rev-parse HEAD)
+
+          # The agent may read files, write its report and scratch files, and run uip (whose login is read-only).
+          # With TROUBLESHOOT_FIX_PR it may also edit the source, but never anything under .github.
+          TOOLS=("Skill" "Read" "Grep" "Glob" "Write" "Bash(uip:*)" "Bash(jq:*)" "Bash(cat:*)" "Bash(ls:*)" "Edit(./scratch/**)")
+          NO_TOOLS=("Edit(./.github/**)")   # Edit rules cover every file-writing tool
+          if [ "$FIX_PR" = "true" ]; then TOOLS+=("Edit"); fi
+
+          mkdir -p reports
+          jq -c '.[] | select(.investigate)' plan.json | while read -r G; do
+            JOB=$(echo "$G" | jq -r .latest_key)   # the newest failure: a job key or a queue item key
+            KIND=$(echo "$G" | jq -r .latest_kind)
+            PROC=$(echo "$G" | jq -r .process)
+            FOLD=$(echo "$G" | jq -r .folder)
+            CNT=$(echo "$G" | jq -r .count)
+            OTHERS=$(echo "$G" | jq -r '.keys | map(select(. != null)) | join(", ")')
+            if [ "$KIND" = "queue item" ]; then
+              QUEUE=$(echo "$G" | jq -r '.latest_queue // ""')
+              REF=$(echo "$G" | jq -r '.latest_reference // ""')
+              TARGET="In the last $LOOKBACK_HOURS hours, process $PROC (folder $FOLD) had $CNT failures with \
+            the same kind of error. The most recent one is the queue item (transaction) $JOB (reference $REF, \
+            queue $QUEUE): read it with uip or queue-items get $JOB --folder-path \"$FOLD\" --all-fields; its \
+            ExecutorJobKey field is the job that processed it, so read that job and its logs too (the job itself \
+            may have ended Successful). Check whether the others ($OTHERS) share the same root cause."
+            else
+              TARGET="In the last $LOOKBACK_HOURS hours, process $PROC (folder $FOLD) faulted $CNT times with \
+            the same kind of error. Investigate the most recent one, job $JOB, and check whether the other \
+            jobs ($OTHERS) share the same root cause."
+            fi
+            if [ "$FIX_PR" = "true" ]; then
+              FIX_TEXT="Code fix: only if the root cause, or a defect that directly causes it, is in this \
+            repository's source code and you are confident about a small, safe change, make that change by \
+            editing the files (never anything under .github). Keep the edit minimal, keep the existing \
+            formatting, and do not bump the project version. Then write reports/$JOB.fix.md: the first line is \
+            a short pull request title (plain text), then a blank line, then what you changed and why, and \
+            anything that must also happen outside the code (for example an asset to create). If the fix is \
+            configuration, data, credentials, infrastructure or an external system, do not edit any file and do \
+            not write reports/$JOB.fix.md. Say in the Recommended fix section whether you made a code change."
+            else
+              FIX_TEXT="Do not edit any file except reports/$JOB.md."
+            fi
+
+            echo "::group::Investigating $PROC ($CNT failure(s), newest is a $KIND)"
+            claude -p "Use the uipath-troubleshoot skill. $TARGET If the process \
+            source code is in this repository, use it to point at the exact activity and file. The uip login is an external application that is not assigned to folders, so list folders with uip or folders list --all (without --all the list is empty). \
+            To save command \
+            output, write it only under ./scratch/ (for example: uip or jobs get <key> --output json > \
+            scratch/job.json); write no other files except the report. Orchestrator is \
+            read-only: do not start, stop or change anything there. Write the final report as markdown to \
+            reports/$JOB.md with these sections: Summary, Root cause, Evidence, Recommended fix (what to change, \
+            where, who should act), Confidence. $FIX_TEXT" \
+              --allowedTools "${TOOLS[@]}" --disallowedTools "${NO_TOOLS[@]}" \
+              --max-turns 60 < /dev/null > "reports/$JOB.out" 2>&1 || echo "Investigation of $PROC ended with an error."
+            if grep -qiE "not logged in|invalid api key|credit balance" "reports/$JOB.out"; then
+              echo "::error::Claude Code could not authenticate: $(head -c 200 "reports/$JOB.out")"
+              exit 1
+            fi
+            [ -s "reports/$JOB.md" ] || cp "reports/$JOB.out" "reports/$JOB.md"
+
+            # A proposed source change goes to its own local branch, so the next investigation starts clean
+            if [ "$FIX_PR" = "true" ] && [ -n "$(git status --porcelain --untracked-files=no -- . ':(exclude).github')" ]; then
+              BRANCH="troubleshoot/fix-${JOB:0:8}-$GITHUB_RUN_ID"
+              TITLE=""
+              if [ -s "reports/$JOB.fix.md" ]; then TITLE=$(head -n1 "reports/$JOB.fix.md" | sed 's/^#* *//' | cut -c1-120); fi
+              [ -n "$TITLE" ] || TITLE="Fix for failure $JOB"
+              git switch -q -c "$BRANCH"
+              git add -u -- . ':(exclude).github'   # only files already in the repository
+              git commit -q -m "[$PROC] $TITLE" -m "Proposed by the uipath-troubleshoot skill for Orchestrator job $JOB."
+              git checkout -q "$BASE_REF"
+              echo "$BRANCH" > "reports/$JOB.branch"
+              echo "$TITLE" > "reports/$JOB.title"
+              echo "Proposed a code fix on local branch $BRANCH"
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Write the summary
+        if: ${{ !cancelled() && steps.group.outputs.total != '' }}
+        run: |
+          if [ "${{ steps.group.outputs.total }}" = "0" ]; then
+            echo "No faulted jobs or failed transactions since $SINCE. Nothing to investigate." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "**${{ steps.group.outputs.total }} failure(s) in ${{ steps.group.outputs.groups }} group(s)** (faulted jobs and failed transactions) since $SINCE · **Run:** $RUN_URL"
+            echo
+            echo "| Failures | Process | Folder | Error | Status |"
+            echo "|---:|---|---|---|---|"
+            jq -r --arg dry "$DRY_RUN" '.[] |
+              (if .tracked then "already tracked in #\(.tracked)"
+               elif .investigate and $dry == "true" then "would be investigated"
+               elif .investigate then "investigated below"
+               else "not investigated (over the limit of this run)" end) as $status
+              | "| \(.count) | \(.process)\(if .kinds == ["queue item"] then " (transactions)" elif (.kinds | length) > 1 then " (jobs and transactions)" else "" end) | \(.folder) | \(.error | gsub("\\|"; "/") | .[:120]) | \($status) |"' plan.json
+            jq -c '.[] | select(.investigate)' plan.json | while read -r G; do
+              JOB=$(echo "$G" | jq -r .latest_key)
+              KIND=$(echo "$G" | jq -r .latest_kind)
+              [ -s "reports/$JOB.md" ] || continue
+              echo
+              echo "---"
+              echo
+              echo "## $(echo "$G" | jq -r .process): $(echo "$G" | jq -r .count) failure(s) (latest: $KIND \`$JOB\`)"
+              echo
+              if [ -s "reports/$JOB.branch" ]; then echo "_A code fix was proposed; the draft pull request is linked in the comments._"; echo; fi
+              cat "reports/$JOB.md"
+            done
+          } > summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open the summary issue
+        if: steps.group.outputs.total != '0' && env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create troubleshoot --color B60205 --force >/dev/null 2>&1 || true
+          LABELS="troubleshoot"
+          # Label the issue with each investigated process, so later runs (and troubleshoot-polling.yml)
+          # know these are already tracked
+          for P in $(jq -r '.[] | select(.investigate) | .process | @base64' plan.json | sort -u); do
+            L="process: $(echo "$P" | base64 -d | cut -c1-40)"
+            gh label create "$L" --color C5DEF5 --force >/dev/null 2>&1 || true
+            LABELS="$LABELS,$L"
+          done
+          TITLE="Failures $(date -u +%Y-%m-%d\ %H:%M) UTC: ${{ steps.group.outputs.total }} in ${{ steps.group.outputs.groups }} group(s)"
+          ISSUE_URL=$(gh issue create --title "$TITLE" --body-file summary.md --label "$LABELS")
+          echo "Opened $ISSUE_URL" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "ISSUE_URL=$ISSUE_URL" >> "$GITHUB_ENV"
+          echo "ISSUE_TITLE=$TITLE" >> "$GITHUB_ENV"
+
+      # Optional: draft PRs (TROUBLESHOOT_FIX_PR = true) and one Jira ticket for the summary (JIRA_PROJECT_KEY set)
+      - name: Open draft pull requests and a Jira ticket
+        if: success() && env.ISSUE_URL != '' && (env.FIX_PR == 'true' || vars.JIRA_PROJECT_KEY != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ github.ref_name }}
+          JIRA_BASE_URL: ${{ vars.JIRA_BASE_URL }}
+          JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY }}
+          JIRA_ISSUE_TYPE: ${{ vars.JIRA_ISSUE_TYPE || 'Bug' }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          md2jira() {   # Markdown report → Jira wiki markup (headings, lists, bold, links, code, tables)
+          PYTHONIOENCODING=utf-8 python3 - "$1" <<'PY'
+          import re, sys
+          def inline(t):
+              codes = []
+              def keep(m):
+                  codes.append(m.group(1)); return "\x00%d\x00" % (len(codes) - 1)
+              t = re.sub(r"`([^`]+)`", keep, t)
+              t = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"[\1|\2]", t)
+              t = re.sub(r"\*\*(.+?)\*\*", r"*\1*", t)
+              return re.sub(r"\x00(\d+)\x00", lambda m: "{{" + codes[int(m.group(1))].replace("{", "\\{").replace("}", "\\}") + "}}", t)
+          out, code = [], False
+          for line in open(sys.argv[1], encoding="utf-8").read().splitlines():
+              if re.match(r"^\s*```", line):
+                  out.append("{code}"); code = not code; continue
+              if code:
+                  out.append(line); continue
+              if re.match(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$", line) and out and out[-1].startswith("|"):
+                  cells = [c.strip() for c in out[-1].strip().strip("|").split("|")]
+                  out[-1] = "||" + "||".join(cells) + "||"; continue
+              m = re.match(r"^(#{1,6})\s+(.*)$", line)
+              if m:
+                  out.append("h%d. %s" % (len(m.group(1)), inline(m.group(2)))); continue
+              m = re.match(r"^(\s*)[-*+]\s+(.*)$", line)
+              if m:
+                  out.append("*" * (len(m.group(1)) // 2 + 1) + " " + inline(m.group(2))); continue
+              m = re.match(r"^(\s*)\d+[.)]\s+(.*)$", line)
+              if m:
+                  out.append("#" * (len(m.group(1)) // 2 + 1) + " " + inline(m.group(2))); continue
+              out.append("----" if re.match(r"^\s*(-{3,}|\*{3,})\s*$", line) else inline(line))
+          if code:
+              out.append("{code}")
+          print("\n".join(out))
+          PY
+          }
+          ISSUE_NUM="${ISSUE_URL##*/}"
+          : > pr-links.txt
+
+          # 1. Draft pull requests, one per proposed fix
+          if ls reports/*.branch >/dev/null 2>&1; then
+            gh auth setup-git   # push with the workflow token (checkout didn't store it)
+            for B in reports/*.branch; do
+              JOB=$(basename "$B" .branch)
+              BRANCH=$(cat "$B")
+              TITLE=$(cat "reports/$JOB.title")
+              PROC=$(jq -r --arg k "$JOB" '.[] | select(.latest_key == $k) | .process' plan.json)
+              git push -q origin "$BRANCH"
+              {
+                echo "Proposed automatically by the uipath-troubleshoot skill while investigating the failure \`$JOB\` ($PROC)."
+                echo
+                echo "Part of #$ISSUE_NUM · [Workflow run]($RUN_URL)"
+                echo
+                echo "> [!IMPORTANT]"
+                echo "> This change was not compiled or run. Open it in Studio, build and test it, and bump the version before publishing."
+                echo
+                if [ -s "reports/$JOB.fix.md" ]; then tail -n +2 "reports/$JOB.fix.md"; fi
+              } > pr.md
+              PR_URL=$(gh pr create --draft --base "$BASE_BRANCH" --head "$BRANCH" --title "[$PROC] $TITLE" \
+                --body-file pr.md --label troubleshoot)
+              echo "- $PROC: $PR_URL" >> pr-links.txt
+              echo "Opened draft PR $PR_URL" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+            { echo "Proposed code fixes (draft PRs):"; cat pr-links.txt; } > comment.md
+            gh issue comment "$ISSUE_NUM" --body-file comment.md >/dev/null
+          fi
+
+          # 2. One Jira ticket for the summary (wiki markup: links first, then the summary converted from Markdown)
+          if [ -n "$JIRA_PROJECT_KEY" ]; then
+            if [ -z "$JIRA_BASE_URL" ] || [ -z "$JIRA_EMAIL" ] || [ -z "$JIRA_API_TOKEN" ]; then
+              echo "::error::Set the JIRA_BASE_URL variable and the JIRA_EMAIL and JIRA_API_TOKEN secrets."
+              exit 1
+            fi
+            {
+              echo "Opened automatically by the uipath-troubleshoot skill."
+              echo
+              echo "*GitHub summary issue:* $ISSUE_URL"
+              if [ -s pr-links.txt ]; then echo "*Proposed code fixes (draft PRs):*"; sed 's/^- /* /' pr-links.txt; fi
+              echo
+              echo "----"
+              md2jira summary.md | head -c 28000
+            } > jira-description.txt
+            jq -n --arg p "$JIRA_PROJECT_KEY" --arg t "$JIRA_ISSUE_TYPE" \
+              --arg s "UiPath $ISSUE_TITLE" --rawfile d jira-description.txt \
+              '{fields: {project: {key: $p}, issuetype: {name: $t}, summary: ($s | .[:250]), description: $d, labels: ["uipath-troubleshoot"]}}' > jira.json
+            CODE=$(curl -sS -o jira-response.json -w '%{http_code}' -X POST "${JIRA_BASE_URL%/}/rest/api/2/issue" \
+              -u "$JIRA_EMAIL:$JIRA_API_TOKEN" -H "Content-Type: application/json" --data @jira.json)
+            if [ "$CODE" -ge 300 ]; then
+              echo "::error::Jira returned HTTP $CODE: $(head -c 500 jira-response.json)"
+              exit 1
+            fi
+            KEY=$(jq -r .key jira-response.json)
+            gh issue comment "$ISSUE_NUM" --body "Jira ticket: [$KEY](${JIRA_BASE_URL%/}/browse/$KEY)" >/dev/null
+            echo "Jira ticket: ${JIRA_BASE_URL%/}/browse/$KEY" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
