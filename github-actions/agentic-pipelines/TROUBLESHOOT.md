@@ -1,16 +1,16 @@
-# UiPath Troubleshoot Pipeline Examples
+# Agentic pipelines: troubleshoot failed jobs
 
 > **Work in progress.** These samples are being drafted and are not ready for use yet.
 
-Sample pipelines that **investigate failed UiPath jobs and transactions automatically**. A coding agent (Claude Code) uses the **uipath-troubleshoot** skill to find the root cause, and the result is posted as a GitHub issue. Optionally, a proposed code fix is opened as a draft pull request, and a Jira ticket is created.
+Workflows that run Claude Code in your own CI to **investigate failed UiPath jobs and transactions automatically**. Claude uses the **uipath-troubleshoot** skill to find the root cause, and the result is posted as a GitHub issue. Optionally, a proposed code fix is opened as a draft pull request, and a Jira ticket is created.
 
-The other samples in this repository pack, upload and deploy your solution. These samples cover what happens after that: when a job faults or a transaction (queue item) fails in Orchestrator, they find out why and tell you.
+The [solution management](../solution-management/) workflows pack, upload and deploy your solution. These cover what happens after that: when a job faults or a transaction (queue item) fails in Orchestrator, they find out why and tell you. For the concepts behind running a coding agent unattended in CI, see *Agentic pipelines* in the UiPath for Coding Agents guide.
 
 ## Choose a sample
 
 | | Polling | Daily summary | On demand |
 |---|---|---|---|
-| **File** | `github-actions/troubleshoot-polling.yml` | `github-actions/troubleshoot-daily-summary.yml` | `github-actions/troubleshoot-on-demand.yml` |
+| **File** | [`troubleshoot-polling.yml`](troubleshoot-polling.yml) | [`troubleshoot-daily-summary.yml`](troubleshoot-daily-summary.yml) | [`troubleshoot-on-demand.yml`](troubleshoot-on-demand.yml) |
 | **In short** | Checks Orchestrator every 15 minutes; one issue per problem | Once or twice a day; one summary issue with all failures | You paste a job key or a queue item key and run it |
 | **Looks at** | Faulted jobs and failed transactions | Faulted jobs and failed transactions | The job or transaction you name |
 | **Starts** | Within about 15 minutes of a failure (seconds with the optional relay) | Once or twice a day (you choose) | When you paste a key |
@@ -31,6 +31,15 @@ Trigger (job failed, schedule, or by hand)
   → uipath-troubleshoot skill reads the job, its logs, assets, queues and (if it's in the repo) the process source
   → GitHub issue: Summary, Root cause, Evidence, Recommended fix, Confidence
 ```
+
+Each file is a working workflow, not just an example. The parts that aren't boilerplate:
+
+- **Finding failures:** `uip` lists faulted jobs and failed queue items in every folder the application can see.
+- **The prompt:** Claude gets the job or transaction to investigate, and the sections the report needs.
+- **Allowed tools:** Claude has no shell or GitHub access except the tools the workflow grants with `--allowedTools`: reading files, running `uip`, and writing its report. `--max-turns` limits how long each investigation can run.
+- **Publishing:** later steps, which don't run Claude, turn the report into an issue, an optional draft pull request and an optional Jira ticket.
+
+The samples call the Claude Code CLI directly (`claude -p`). If you'd rather use the [Claude Code GitHub Action](https://code.claude.com/docs/en/github-actions) (`anthropics/claude-code-action`), pass the same prompt as `prompt` and the same tool limits in `claude_args`.
 
 ## Daily summary: once or twice a day
 
@@ -166,9 +175,26 @@ When the root cause is a defect in the process source, and the source is in this
 
 ## Prerequisites (draft)
 
-- **UiPath CLI `uip`** (`npm install -g @uipath/cli`), plus `uip skills install`. This is a different CLI from the `uipcli` dotnet tool used by the CI/CD samples.
+- **UiPath CLI `uip`** (`npm install -g @uipath/cli`), plus `uip skills install`. This is a different CLI from the `uipcli` dotnet tool used by the solution management samples.
 - **A separate, read-only external application** in Orchestrator for the investigation, for example with `OR.Jobs.Read OR.Folders.Read OR.Execution.Read OR.Monitoring.Read OR.Queues.Read OR.Robots.Read OR.Machines.Read OR.Assets.Read`. Don't reuse a deployment app.
 - **A Claude credential:** `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
+
+### Secrets and variables
+
+In **Settings → Secrets and variables → Actions**:
+
+| Name | Type | Value |
+|---|---|---|
+| `UIP_TROUBLESHOOT_CLIENT_ID` | Secret | ID of the read-only external application |
+| `UIP_TROUBLESHOOT_CLIENT_SECRET` | Secret | Its secret |
+| `ANTHROPIC_API_KEY` | Secret | A Claude API key from the Claude Console. Set this or the next one. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Secret | An OAuth token that authenticates with your Claude subscription, created with `claude setup-token` |
+| `UIP_URL` | Variable | Orchestrator URL |
+| `UIP_TENANT` | Variable | Tenant name |
+| `UIP_WATCH_PROCESSES` | Variable, optional | Comma-separated process names to watch. Empty means all processes. Polling and daily summary only. |
+| `TROUBLESHOOT_FIX_PR` | Variable, optional | `true` to propose code fixes as draft pull requests |
+| `JIRA_BASE_URL`, `JIRA_PROJECT_KEY`, `JIRA_ISSUE_TYPE` | Variables, optional | Jira ticket settings |
+| `JIRA_EMAIL`, `JIRA_API_TOKEN` | Secrets, optional | Jira credentials |
 
 ## Do I need Claude Code?
 
@@ -214,3 +240,5 @@ The output shows the app's `id` (use it as `UIP_TROUBLESHOOT_CLIENT_ID`) and its
 - With `TROUBLESHOOT_FIX_PR`, the agent may also edit the source, and only changes to files already in the repository are committed. The change only ever becomes a **draft** pull request for a person to review.
 - Webhook and event data are passed to scripts through environment variables, never pasted into the script text.
 - Actions are pinned by commit SHA, as in the rest of this repository.
+
+Shared best practices for all agentic pipelines are in [README.md](README.md#best-practices).

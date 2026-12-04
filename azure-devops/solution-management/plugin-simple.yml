@@ -28,7 +28,7 @@
 # - Service connection manages credentials
 #
 # Note: This pipeline uses the UiPath extension for Azure DevOps, which is installed as a plugin.
-# Need CLI control or multistage? See: cli-simple.yml or plugin-multistage.yml
+# Need CLI control or multistage? See: cli-simple.yml or cli-multistage.yml
 # ============================================================================
 
 trigger:
