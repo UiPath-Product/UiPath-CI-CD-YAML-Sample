@@ -187,6 +187,11 @@ jobs:
       - name: Review the pull request
         id: review
         uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df  # v1
+        # The action puts GH_TOKEN and GITHUB_TOKEN in its own environment, and
+        # Claude's shell commands would inherit them. This strips them, and the
+        # other secrets, from every command Claude runs.
+        env:
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 

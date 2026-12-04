@@ -48,12 +48,6 @@ on:
   pull_request_review:
     types: [submitted]
 
-# One run per pull request at a time, so two mentions don't push over each
-# other. Queued, not cancelled: each mention asked for something.
-concurrency:
-  group: agent-on-mention-${{ github.event.issue.number || github.event.pull_request.number }}
-  cancel-in-progress: false
-
 # Same values as pr-review.yml. The prompt below reads PROJECT_DIR.
 env:
   AGENT_VERSION:  'latest'  # @anthropic-ai/claude-code. Pin this once your prompt is stable.
@@ -78,6 +72,15 @@ jobs:
 
     runs-on: ${{ vars.AGENT_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
+
+    # One run per pull request at a time, so two mentions don't push over each
+    # other. Set on the job, not the workflow: a job enters the group only when
+    # its `if:` passes, so a plain comment ("LGTM") never takes a place in it.
+    # A group holds one running and one pending run; a newer mention replaces
+    # one that is still pending.
+    concurrency:
+      group: agent-on-mention-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
 
     defaults:
       run:
@@ -169,6 +172,11 @@ jobs:
 
       - name: Run Claude
         uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df  # v1
+        # The action puts GH_TOKEN and GITHUB_TOKEN in its own environment, and
+        # Claude's shell commands would inherit them. This strips them, and the
+        # other secrets, from every command Claude runs.
+        env:
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
