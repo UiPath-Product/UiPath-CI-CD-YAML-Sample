@@ -43,10 +43,11 @@ Claude never gets the GitHub token. Only the Check and Post findings stages have
 
 5. **Set `UIPATH_TENANT`** in the `environment { }` block.
 6. **Make the Jenkins status check required** in your GitHub branch protection or ruleset.
+7. **Protect the Jenkinsfile.** Jenkins runs the Jenkinsfile from a pull request when it trusts the author, so a pull request that edits it can make the check pass. Keep **Trust** in the branch source at *From users with Admin or Write permission* or stricter, and require a code owner's review for the file (CODEOWNERS plus the ruleset's **Require review from Code Owners**).
 
 ## Things to know
 
-- **Drafts fail the build.** The Check stage asks GitHub whether the pull request is a draft and fails, so a draft never gets a green status without a review. Run the build again, or push, after you mark it ready for review.
+- **Drafts fail the build.** The Check stage asks GitHub whether the pull request is a draft and fails, so a draft never gets a green status without a review. It also fails when it can't get an answer. Run the build again, or push, after you mark it ready for review.
 - **The review is pinned to the built revision.** The Check stage confirms the pull request head is the commit this build checked out, and stops if someone pushed in between. The diff comes from the GitHub compare API, so the agent needs no git credential.
 - **Each run starts clean.** Jenkins reuses workspaces, so `review/` is deleted before every review; an earlier run's verdict is never graded.
 - **Only pull requests are reviewed.** Every stage uses `when { changeRequest() }`, so branch builds do nothing.

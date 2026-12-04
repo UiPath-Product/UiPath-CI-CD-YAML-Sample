@@ -20,7 +20,7 @@ The check has two independent halves:
 
 A separate step posts the summary as a pull request comment and each finding as an inline comment, through the pull request threads REST API. The last step fails the run if the build failed, or if the verdict is `BLOCKERS`, missing or unrecognized.
 
-Claude never gets an Azure DevOps token. Only the posting step has `System.AccessToken`, and it sends Claude's text as data. Claude loads no settings or hooks from the repository (`--setting-sources user`), can't read `/proc` or the folders where `uip` and other tools keep credentials, and can write only under `review/`. The build, review and posting steps run with restricted logging commands, so output that includes pull request text can't set pipeline variables. Before posting, the pipeline refuses to publish anything that looks like a credential (a `sk-ant-` key or token, or a JWT).
+Claude never gets an Azure DevOps token. Only the posting step has `System.AccessToken`, and it sends Claude's text as data. Claude loads no settings or hooks from the repository (`--setting-sources user`), can't read `/proc` or the folders where `uip` and other tools keep credentials, and can write only under `review/`. Every step except the one that prepares the diff runs with restricted logging commands, so output that includes pull request text can't set pipeline variables or change `PATH`. That one step prints file names with `##` defused. Pull request values reach scripts as environment variables, never as `$(...)` macros, and the `uip` version from `.uipath/config.json` must be a plain version number. Before posting, the pipeline refuses to publish anything that looks like a credential (a `sk-ant-` key or token, or a JWT).
 
 ## Setup
 
@@ -39,6 +39,8 @@ Claude never gets an Azure DevOps token. Only the posting step has `System.Acces
 
 5. **Let the build service comment on pull requests:** Project settings → Repositories → your repository → Security → **\<project\> Build Service (\<organization\>)** → **Contribute to pull requests**: Allow.
 6. **Run it on pull requests:** Repos → Branches → `main` → Branch policies → **Build validation** → add this pipeline and set it to **Required**. A `pr:` trigger in YAML does nothing for Azure Repos; the branch policy starts the pipeline.
+
+7. **Protect the pipeline file.** A pull request runs the YAML as the pull request has it, so a pull request that edits this file can make the check pass. Add a **Require a minimum number of reviewers** policy with a path filter on the file, or **Automatically included reviewers** for it.
 
 For Windows-target projects, change `vmImage` to `windows-latest`. The scripts use `bash`, which Microsoft-hosted Windows agents also have.
 

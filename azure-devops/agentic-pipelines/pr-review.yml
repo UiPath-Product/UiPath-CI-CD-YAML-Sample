@@ -87,6 +87,11 @@ jobs:
             exit 1
           fi
         displayName: Stop on draft pull requests
+        # Block logging commands that could set variables or change PATH for
+        # later steps.
+        target:
+          commands: restricted
+          settableVariables: none
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
 
@@ -94,11 +99,19 @@ jobs:
           set -euo pipefail
           # The frozen .uipath/config.json holds the CLI, tool and skills versions.
           CLI_PIN=$(node -p "require('./.uipath/config.json').versions.cli")
+          # The pull request controls this file. Accept a plain version only, never
+          # a tag, URL or alias that would install another package.
+          [[ "$CLI_PIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || { echo "##vso[task.logissue type=error]versions.cli in .uipath/config.json is not a version."; exit 1; }
           npm install -g "@uipath/cli@$CLI_PIN"
           uip update
           uip --version
         displayName: Install UiPath CLI
         condition: succeeded()
+        # Block logging commands that could set variables or change PATH for
+        # later steps.
+        target:
+          commands: restricted
+          settableVariables: none
 
       # Needed only when dependencies resolve from Orchestrator or another
       # private feed. An undefined variable reaches the script as the literal
@@ -112,6 +125,11 @@ jobs:
             --tenant "$UIPATH_TENANT"
         displayName: Authenticate
         condition: succeeded()
+        # Block logging commands that could set variables or change PATH for
+        # later steps.
+        target:
+          commands: restricted
+          settableVariables: none
         env:
           UIPATH_CLIENT_ID:     $(UIPATH_CLIENT_ID)
           UIPATH_CLIENT_SECRET: $(UIPATH_CLIENT_SECRET)
@@ -139,6 +157,11 @@ jobs:
           uip skills install --agent claude   # needs the claude binary on PATH
         displayName: Install Claude Code and UiPath skills
         condition: succeeded()
+        # Block logging commands that could set variables or change PATH for
+        # later steps.
+        target:
+          commands: restricted
+          settableVariables: none
 
       # The diff of the pull request's own changes. The checkout is the merge
       # commit that was built; its parents are the target branch and the source
@@ -152,10 +175,13 @@ jobs:
           git diff "$TARGET_SHA...$SOURCE" > pr.diff
           printf '%s\n' pr.diff build.log build-outcome.txt claude-output.txt review/ >> .git/info/exclude
           rm -rf review && mkdir review   # never grade a verdict left by an earlier run, or committed in the PR
-          # Only now may later steps post or grade anything. The steps after this one
-          # run with settableVariables: none, so nothing they print can set this.
+          # Only now may later steps post or grade anything. Every other step runs
+          # with settableVariables: none, so nothing they print can set this.
           echo "##vso[task.setvariable variable=REVIEW_PREPARED]true"
-          echo "Changed files:"; git diff --name-only "$TARGET_SHA...$SOURCE"
+          # This step can't be restricted (it sets the variable above), so it
+          # prints nothing from the pull request as is: a file name can be a
+          # logging command. Defuse ## before printing the names.
+          echo "Changed files:"; git diff --name-only "$TARGET_SHA...$SOURCE" | sed 's/##/# #/g'
         displayName: Prepare the diff
         condition: succeeded()
 
@@ -167,8 +193,8 @@ jobs:
           set -uo pipefail
           case "${CLAUDE_CODE_OAUTH_TOKEN:-}" in ''|'$('*) unset CLAUDE_CODE_OAUTH_TOKEN;; esac
           case "${ANTHROPIC_API_KEY:-}" in ''|'$('*) unset ANTHROPIC_API_KEY;; esac
-          claude -p --setting-sources user "PULL REQUEST: $(System.PullRequest.PullRequestId)
-          TARGET BRANCH: $(System.PullRequest.TargetBranch)
+          claude -p --setting-sources user "PULL REQUEST: $PR_ID
+          TARGET BRANCH: $TARGET_BRANCH
           PROJECT DIR: $(PROJECT_DIR)
           BUILD OUTCOME: $(cat build-outcome.txt)
 
@@ -207,7 +233,7 @@ jobs:
           Report only genuine problems. No praise, no restating the diff. If the
           pull request is clean, say so in one short summary." \
             --allowedTools "Read(./**)" "Glob(./**)" "Grep(./**)" "Bash(uip rpa validate:*)" "Bash(uip rpa build:*)" "Edit(./review/**)" \
-            --disallowedTools "Read(//proc/**)" "Read(~/.uip/**)" "Read(~/.uipath/**)" "Read(~/.config/**)" "Read(~/.ssh/**)" "Read(~/.claude/.credentials.json)" "Read(~/.git-credentials)" "Read(~/.netrc)" "Read(~/.npmrc)" "Read(~/.azure/**)" "Edit(./.git/**)" \
+            --disallowedTools "Read(//proc/**)" "Read(./.git/**)" "Read(~/.uip/**)" "Read(~/.uipath/**)" "Read(~/.config/**)" "Read(~/.ssh/**)" "Read(~/.claude/.credentials.json)" "Read(~/.git-credentials)" "Read(~/.netrc)" "Read(~/.npmrc)" "Read(~/.azure/**)" "Edit(./.git/**)" \
             --max-turns 60 > claude-output.txt 2>&1
           tail -n 40 claude-output.txt | sed 's/##/# #/g'   # show the end of Claude's output, with logging commands defused
           exit 0   # the last step grades the result
@@ -221,6 +247,10 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: $(CLAUDE_CODE_OAUTH_TOKEN)
           ANTHROPIC_API_KEY:       $(ANTHROPIC_API_KEY)
+          # Passed as variables, not $(...) macros: a macro is pasted into the
+          # script before bash runs, and a branch name can hold $(command).
+          PR_ID:                   $(System.PullRequest.PullRequestId)
+          TARGET_BRANCH:           $(System.PullRequest.TargetBranch)
 
       # Post what Claude wrote. This step has the Azure DevOps token and doesn't
       # run Claude. Claude's text is sent as data (jq --rawfile), never run.
@@ -230,8 +260,9 @@ jobs:
           post() { curl -fsS -X POST -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" -H "Content-Type: application/json" --data-binary @- "$API" >/dev/null; }
 
           # Refuse to post if Claude's text looks like a credential: a Claude key or token
-          # (sk-ant-), or a JWT such as a cached uip session token.
-          if grep -rqE 'sk-ant-|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}' review/; then
+          # (sk-ant-), a GitHub token, or a JWT such as System.AccessToken or a cached
+          # uip session token.
+          if grep -rqE 'sk-ant-|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}' review/; then
             echo "##vso[task.logissue type=error]The review output looks like it contains a credential. Nothing was posted."
             exit 1
           fi
@@ -242,7 +273,7 @@ jobs:
           echo "Posted the summary comment."
 
           if jq -e 'type == "array"' review/comments.json >/dev/null 2>&1; then
-            jq -c --argjson max "$(MAX_INLINE_COMMENTS)" '.[:$max][]
+            jq -c --argjson max "$MAX_INLINE" '.[:$max][]
               | select((.path|type) == "string" and (.line|type) == "number" and (.body|type) == "string")' review/comments.json |
             while read -r C; do
               echo "$C" | jq '{comments: [{parentCommentId: 0, content: (.body | .[:4000]), commentType: 1}], status: 1,
@@ -260,6 +291,7 @@ jobs:
           settableVariables: none
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          MAX_INLINE:         $(MAX_INLINE_COMMENTS)
 
       - bash: |
           set -uo pipefail
