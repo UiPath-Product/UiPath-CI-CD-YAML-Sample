@@ -8,9 +8,13 @@ uipath-cicd-examples/
 ├── QUICK-REFERENCE.md                  # This file
 ├── SECURITY.md                         # Using secrets safely with samples
 ├── CONTRIBUTING.md                     # How to contribute improvements
+├── TROUBLESHOOT-SAMPLES.md             # Troubleshoot samples: setup and details
 ├── github-actions/
 │   ├── cli-simple.yml                 # GitHub Actions + CLI + Simple (Beginner)
-│   └── cli-multistage.yml             # GitHub Actions + CLI + Multistage (Production)
+│   ├── cli-multistage.yml             # GitHub Actions + CLI + Multistage (Production)
+│   ├── troubleshoot-polling.yml       # Troubleshoot: every 15 min, one issue per problem
+│   ├── troubleshoot-daily-summary.yml # Troubleshoot: once a day, one summary issue
+│   └── troubleshoot-on-demand.yml     # Troubleshoot: on demand, one job
 ├── azure-devops/
 │   ├── cli-simple.yml                 # Azure DevOps + CLI + Simple (Beginner)
 │   ├── cli-multistage.yml             # Azure DevOps + CLI + Multistage (Production)
@@ -31,8 +35,12 @@ Which CI/CD platform do you use?
 ├─ GitHub Actions
 │  ├─ Want simplest setup (beginner-friendly)? 
 │  │  └─ Use: github-actions/cli-simple.yml
-│  └─ Want production-ready with stages?
-│     └─ Use: github-actions/cli-multistage.yml
+│  ├─ Want production-ready with stages?
+│  │  └─ Use: github-actions/cli-multistage.yml
+│  └─ Want to find out automatically why a job failed? (see TROUBLESHOOT-SAMPLES.md)
+│     ├─ Soon after each failure:  github-actions/troubleshoot-polling.yml
+│     ├─ One summary a day:        github-actions/troubleshoot-daily-summary.yml
+│     └─ One job, on demand:       github-actions/troubleshoot-on-demand.yml
 │
 ├─ Azure DevOps
 │  ├─ Want absolute easiest (no scripting)?
@@ -59,6 +67,9 @@ Which CI/CD platform do you use?
 |------|--------|----|----|----------|
 | `cli-simple.yml` | CLI | Windows | 1 (All-in-one) | Beginners, dev/test, simplicity |
 | `cli-multistage.yml` | CLI | Cross-platform (Linux) | 2 (Build → Deploy) | Production, approvals, cost savings |
+| `troubleshoot-polling.yml` | uip CLI + Claude Code | Linux | 1 (Check → Investigate → Report) | Root cause soon after a failure |
+| `troubleshoot-daily-summary.yml` | uip CLI + Claude Code | Linux | 1 (List → Group → Investigate → Summary) | Daily overview of failures |
+| `troubleshoot-on-demand.yml` | uip CLI + Claude Code | Linux | 1 (Investigate one job) | Trying it out, one job on demand |
 
 ### Azure DevOps Files
 

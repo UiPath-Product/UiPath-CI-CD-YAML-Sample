@@ -13,6 +13,8 @@ This repository does **not** contain real credentials. Examples use placeholders
 
 For safe handling of secrets and external applications, see [SECURITY.md](SECURITY.md). To suggest improvements, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+**New: troubleshoot samples.** `github-actions/` also has three workflows that investigate failed UiPath jobs automatically with Claude Code and the **uipath-troubleshoot** skill, and report the root cause as a GitHub issue (optionally with a draft pull request and a Jira ticket). See [TROUBLESHOOT-SAMPLES.md](TROUBLESHOOT-SAMPLES.md).
+
 ---
 
 ## 📋 Table of Contents
@@ -35,6 +37,8 @@ This repository contains ready-to-use CI/CD pipeline examples for deploying UiPa
 - **Jenkins** - Self-hosted automation server
 
 Each example demonstrates the complete workflow: **Build → Pack → Upload → Deploy**
+
+The **troubleshoot samples** (GitHub Actions) cover what happens after deployment: when a job faults or a transaction (queue item) fails in Orchestrator, they find the root cause and report it. See [GitHub Actions → Troubleshoot samples](#troubleshoot-samples) below and [TROUBLESHOOT-SAMPLES.md](TROUBLESHOOT-SAMPLES.md).
 
 ## Prerequisites
 
@@ -109,6 +113,43 @@ Configure these secrets in your CI/CD platform:
 
 ```yaml
 # Copy to: .github/workflows/uipath-multistage.yml
+```
+
+#### Troubleshoot samples
+
+These don't deploy anything. They investigate faulted jobs and failed transactions (queue items) with Claude Code and the uipath-troubleshoot skill, using a read-only external application, and open a GitHub issue with the root cause. Optionally they also open a draft pull request with a proposed code fix and create a Jira ticket. Setup, secrets and details: [TROUBLESHOOT-SAMPLES.md](TROUBLESHOOT-SAMPLES.md).
+
+##### 3. Troubleshoot Polling (Every 15 minutes)
+**File:** `github-actions/troubleshoot-polling.yml`
+
+- **Runner:** `ubuntu-latest`
+- **Features:** Checks Orchestrator for faulted jobs and failed transactions since the last check; one issue per problem; repeat failures added as comments; optional relay for seconds instead of minutes
+- **Best for:** Critical processes, root cause soon after a failure
+
+```yaml
+# Copy to: .github/workflows/uipath-troubleshoot-polling.yml
+```
+
+##### 4. Troubleshoot Daily Summary (Once or twice a day)
+**File:** `github-actions/troubleshoot-daily-summary.yml`
+
+- **Runner:** `ubuntu-latest`
+- **Features:** Groups all faulted jobs and failed transactions since the last run, investigates the biggest groups, opens one summary issue
+- **Best for:** A daily overview of the whole tenant
+
+```yaml
+# Copy to: .github/workflows/uipath-troubleshoot-daily-summary.yml
+```
+
+##### 5. Troubleshoot On Demand (You start it, one job)
+**File:** `github-actions/troubleshoot-on-demand.yml`
+
+- **Runner:** `ubuntu-latest`
+- **Features:** Paste a failed job key or queue item key and run; report in the run summary, issue optional
+- **Best for:** Getting started, investigating one job
+
+```yaml
+# Copy to: .github/workflows/uipath-troubleshoot-on-demand.yml
 ```
 
 ### Azure DevOps

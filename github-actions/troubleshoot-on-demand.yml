@@ -1,0 +1,353 @@
+# ============================================================================
+# GITHUB ACTIONS - TROUBLESHOOT - ON DEMAND (You start it, one job)
+# ============================================================================
+# In short:    You paste the key of a failed job or a failed transaction (queue item) and run
+#              the workflow. The root cause
+#              appears in the run summary, and optionally as a GitHub issue, a draft
+#              pull request with a proposed code fix, and a Jira ticket.
+# Perfect for: Getting started, on-demand investigation of one failed job
+# Complexity:  ⭐ Low - Paste a job key and run
+# Method:      Claude Code + UiPath CLI (uip) + uipath-troubleshoot skill
+# Runs on:     GitHub-hosted runner (ubuntu-latest): a temporary machine GitHub
+#              provides for each run. Nothing to install on your own computer
+#              (Windows, Mac or Linux), and no robot needed: the investigation
+#              only reads from Orchestrator.
+# Jobs:        1
+#
+# What it does:
+# 1. Installs Claude Code, the UiPath CLI (uip) and the UiPath skills
+# 2. Logs in to Orchestrator with a READ-ONLY external application
+# 3. Asks Claude Code to find the root cause of the faulted job or failed transaction with the
+#    uipath-troubleshoot skill (job details, logs, assets, queues, and the
+#    process source if it is in this repository)
+# 4. Shows the report in the run summary and, optionally, opens a GitHub issue
+# 5. Optional: if the fix is a code change, opens a draft pull request with it
+# 6. Optional: creates a Jira ticket with the report and links
+#
+# Setup:
+# 1. Copy this file to: .github/workflows/uipath-troubleshoot-on-demand.yml
+# 2. Create a separate external application in Orchestrator for troubleshooting
+#    (Admin → External Applications → Confidential) with READ-ONLY scopes, e.g.:
+#      OR.Jobs.Read OR.Folders.Read OR.Execution.Read OR.Monitoring.Read
+#      OR.Queues.Read OR.Robots.Read OR.Machines.Read OR.Assets.Read
+#    Tip: you can also create it with the UiPath CLI (`uip admin external-apps create`)
+#    or by asking a coding agent with the UiPath skills. See TROUBLESHOOT-SAMPLES.md.
+#    Don't reuse your deployment app: the investigation must not be able to change anything.
+# 3. Add GitHub Secrets (Settings → Secrets and variables → Actions):
+#    - UIP_TROUBLESHOOT_CLIENT_ID     (read-only external app ID)
+#    - UIP_TROUBLESHOOT_CLIENT_SECRET (read-only external app secret)
+#    - ANTHROPIC_API_KEY              (Claude API key)
+#      or CLAUDE_CODE_OAUTH_TOKEN     (from `claude setup-token`, for a Claude subscription)
+# 4. Add GitHub Variables (Settings → Secrets and variables → Actions → Variables):
+#    - UIP_URL                 (e.g., https://cloud.uipath.com/)
+#    - UIP_TENANT              (your tenant name)
+#    - UIP_TROUBLESHOOT_SCOPES (the read-only scopes above, space-separated)
+# 5. Optional - draft pull request with a proposed code fix (process source must be in this repo):
+#    - Variable TROUBLESHOOT_FIX_PR = true
+#    - Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"
+# 6. Optional - Jira ticket:
+#    - Variables JIRA_BASE_URL (e.g., https://your-site.atlassian.net), JIRA_PROJECT_KEY,
+#      and JIRA_ISSUE_TYPE (optional, default Bug)
+#    - Secrets JIRA_EMAIL and JIRA_API_TOKEN (https://id.atlassian.com/manage-profile/security/api-tokens)
+# 7. Actions → UiPath-Troubleshoot-On-Demand → Run workflow, then paste a faulted job key,
+#    or the key of a failed queue item (transaction) when the job itself ended Successful
+#    (for example a REFramework process that marks items Failed and carries on)
+#
+# Tip: commit the process source to this repository. The skill can then point
+#      at the exact activity and file that failed, and propose a code fix.
+# ============================================================================
+
+name: UiPath-Troubleshoot-On-Demand
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_key:
+        description: "Key (GUID) of the faulted job. Leave empty when you fill in queue_item_key."
+        required: false
+      queue_item_key:
+        description: "Or: key (GUID) of a failed queue item (transaction)"
+        required: false
+      folder:
+        description: "Orchestrator folder path of the job or queue item (e.g., Shared)"
+        required: true
+        default: "Shared"
+      create_issue:
+        description: "Also open a GitHub issue with the report"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write        # only used when TROUBLESHOOT_FIX_PR is true (push the fix branch)
+  pull-requests: write   # only used when TROUBLESHOOT_FIX_PR is true (open the draft PR)
+  issues: write          # only used when create_issue is true
+
+env:
+  UIP_NPM_VERSION: "1.206.0"        # @uipath/cli (uip). Not the uipcli dotnet tool used by the CI/CD samples.
+  CLAUDE_CODE_VERSION: "2.1.332"    # @anthropic-ai/claude-code
+  UIP_URL: ${{ vars.UIP_URL }}
+  UIP_TENANT: ${{ vars.UIP_TENANT }}
+  UIP_TROUBLESHOOT_SCOPES: ${{ vars.UIP_TROUBLESHOOT_SCOPES }}
+  FIX_PR: ${{ vars.TROUBLESHOOT_FIX_PR }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  # Inputs go through env (not ${{ }} inside scripts) so they can't inject shell commands
+  JOB_KEY: ${{ inputs.job_key }}
+  QUEUE_ITEM_KEY: ${{ inputs.queue_item_key }}
+  JOB_FOLDER: ${{ inputs.folder }}
+
+jobs:
+  investigate:
+    name: Investigate failed job or transaction
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      # Pinned full commit SHA (not a tag). Bump from https://github.com/actions/checkout/releases when upgrading.
+      # persist-credentials: false keeps the GitHub token out of .git/config, where the agent could read it.
+      - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
+        with:
+          persist-credentials: false
+
+      # Pinned full commit SHA for v7.1.0. Bump from https://github.com/actions/setup-node/releases when upgrading.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+
+      - name: Validate input
+        run: |
+          # Exactly one of job_key / queue_item_key, and it must be a GUID
+          if [ -n "$JOB_KEY" ] && [ -n "$QUEUE_ITEM_KEY" ]; then
+            echo "::error::Fill in job_key OR queue_item_key, not both."; exit 1
+          fi
+          KEY="${JOB_KEY:-$QUEUE_ITEM_KEY}"
+          if ! [[ "$KEY" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::Paste a job key or a queue item key (a GUID, e.g. 3fa85f64-5717-4562-b3fc-2c963f66afa6)."; exit 1
+          fi
+          if [ -n "$JOB_KEY" ]; then
+            KIND="Job"; WHAT="faulted job"; TITLE_TEXT="Job faulted"
+            TARGET_TEXT="The Orchestrator job $KEY in folder $JOB_FOLDER faulted."
+          else
+            KIND="Queue item"; WHAT="failed transaction"; TITLE_TEXT="Transaction failed"
+            TARGET_TEXT="The queue item (transaction) $KEY in folder $JOB_FOLDER failed. Read it with uip or queue-items get $KEY --folder-path \"$JOB_FOLDER\" --all-fields (status, exception, retries); its ExecutorJobKey field is the job that processed it, so read that job and its logs too. The job itself may have ended Successful."
+          fi
+          { echo "KEY=$KEY"; echo "KIND=$KIND"; echo "WHAT=$WHAT"; echo "TITLE_TEXT=$TITLE_TEXT"; echo "TARGET_TEXT=$TARGET_TEXT"; } >> "$GITHUB_ENV"
+          # Files this workflow writes, so they are never mistaken for a code fix
+          printf '%s\n' report.md fix.md issue.md pr.md claude-output.txt jira.json jira-response.json jira-description.txt >> .git/info/exclude
+          echo "scratch/" >> .git/info/exclude
+
+      - name: Install Claude Code, UiPath CLI and UiPath skills
+        run: |
+          npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" "@uipath/cli@$UIP_NPM_VERSION"
+          uip skills install --agent claude
+          claude --version
+          uip --version
+          # The first `uip or` call on a fresh runner can self-update and exit non-zero, so warm it up
+          uip or --help >/dev/null 2>&1 || true
+
+      - name: Log in to Orchestrator (read-only external app)
+        env:
+          UIP_ID: ${{ secrets.UIP_TROUBLESHOOT_CLIENT_ID }}
+          UIP_SECRET: ${{ secrets.UIP_TROUBLESHOOT_CLIENT_SECRET }}
+        run: |
+          # env.NAME tells uip to read the value from that environment variable, so secrets never appear in the command line
+          uip login --authority "${UIP_URL%/}" --tenant "$UIP_TENANT" \
+            --client-id env.UIP_ID --client-secret env.UIP_SECRET \
+            --scope "$UIP_TROUBLESHOOT_SCOPES" \
+            --output json --output-filter "{Organization:UipathOrganizationName,Tenant:UipathTenantName}"
+
+      # This step gets no GitHub or Jira token: the agent only needs Claude and the read-only uip login.
+      - name: Investigate with the uipath-troubleshoot skill
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -o pipefail
+          if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::error::Set the ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN secret."
+            exit 1
+          fi
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && unset ANTHROPIC_API_KEY
+          mkdir -p scratch   # the agent's scratch folder (kept out of git)
+
+          # The agent may read files, run uip (whose login is read-only), and write only its report and
+          # scratch files. With TROUBLESHOOT_FIX_PR it may also edit the source in this repository. It can
+          # never write under .git or .github, so it can't plant a git hook or a workflow for later steps.
+          # (Edit rules cover every file-writing tool, including Write.)
+          TOOLS=("Skill" "Read" "Grep" "Glob" "Bash(uip:*)" "Bash(jq:*)" "Bash(cat:*)" "Bash(ls:*)" "Edit(./report.md)" "Edit(./scratch/**)")
+          NO_TOOLS=("Edit(./.github/**)" "Edit(./.git/**)")
+          if [ "$FIX_PR" = "true" ]; then
+            TOOLS+=("Edit(./**)")
+            FIX_TEXT="Code fix: only if the root cause, or a defect that directly causes it, is in this \
+          repository's source code and you are confident about a small, safe change, make that change by editing \
+          the files (never anything under .github). Keep the edit minimal, keep the existing formatting, and do \
+          not bump the project version. Then write fix.md: the first line is a short pull request title (plain \
+          text), then a blank line, then what you changed and why, and anything that must also happen outside the \
+          code (for example an asset to create). If the fix is configuration, data, credentials, infrastructure \
+          or an external system, do not edit any file and do not write fix.md. Say in the Recommended fix section \
+          whether you made a code change."
+          else
+            FIX_TEXT="Do not edit any file except report.md."
+          fi
+
+          claude -p "Use the uipath-troubleshoot skill. $TARGET_TEXT \
+          Find the root cause. If the process source code is in this repository, use it to point at \
+          the exact activity and file. The uip login is an external application that is not assigned to folders, so list folders with uip or folders list --all (without --all the list is empty). To save command output, write it only under ./scratch/ (for example: uip or jobs get <key> --output json > scratch/job.json); write no other files except the report. Orchestrator is read-only: do not start, stop or change anything there. \
+          Write the final report as markdown to report.md with these sections: Summary, Root cause, Evidence, \
+          Recommended fix (what to change, where, who should act), Confidence. $FIX_TEXT" \
+            --allowedTools "${TOOLS[@]}" --disallowedTools "${NO_TOOLS[@]}" \
+            --max-turns 80 | tee claude-output.txt || echo "::warning::Claude Code exited with an error; its output is used as the report."
+
+          if grep -qiE "not logged in|invalid api key|credit balance" claude-output.txt; then
+            echo "::error::Claude Code could not authenticate: $(head -c 200 claude-output.txt)"
+            exit 1
+          fi
+          # Fall back to the agent's final answer if it didn't write the file
+          test -s report.md || cp claude-output.txt report.md
+
+      - name: Publish the report
+        if: ${{ !cancelled() && env.KEY != '' }}   # also after a failed investigation; not when cancelled or the key was invalid
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CREATE_ISSUE: ${{ inputs.create_issue }}
+        run: |
+          cap() {   # keep text under a size limit, cutting at a line break (GitHub rejects issue bodies over 65,536 characters)
+            awk -v max="$1" '{ n += length($0) + 1; if (n > max) { print ""; print "_(truncated: the full text is in the workflow run)_"; exit } print }'
+          }
+          [ -s report.md ] || echo "The investigation did not produce a report. See the workflow log." > report.md
+          {
+            echo "**$KIND:** \`$KEY\` · **Folder:** $JOB_FOLDER · **Run:** $RUN_URL"
+            echo
+            cat report.md
+          } | cap 60000 > issue.md
+          cat issue.md >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$CREATE_ISSUE" = "true" ]; then
+            gh label create troubleshoot --color B60205 --force >/dev/null 2>&1 || true
+            ISSUE_URL=$(gh issue create --title "$TITLE_TEXT: investigation for $KEY" \
+              --body-file issue.md --label troubleshoot)
+            echo "Opened $ISSUE_URL"
+            echo "ISSUE_URL=$ISSUE_URL" >> "$GITHUB_ENV"
+          fi
+
+      # Optional (TROUBLESHOOT_FIX_PR = true): the agent's source edits become a draft PR for a person to review.
+      - name: Open a draft pull request with the proposed fix
+        if: success() && env.FIX_PR == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ github.ref_name }}
+        run: |
+          cap() {   # keep text under a size limit, cutting at a line break (GitHub rejects issue bodies over 65,536 characters)
+            awk -v max="$1" '{ n += length($0) + 1; if (n > max) { print ""; print "_(truncated: the full text is in the workflow run)_"; exit } print }'
+          }
+          if [ -z "$(git status --porcelain --untracked-files=no -- . ':(exclude).github')" ]; then
+            echo "No code fix proposed (the fix is not a change to the source in this repository)." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          TITLE=""
+          if [ -s fix.md ]; then TITLE=$(head -n1 fix.md | sed 's/^#* *//' | cut -c1-120); fi
+          [ -n "$TITLE" ] || TITLE="Fix for $WHAT $KEY"
+          BRANCH="troubleshoot/fix-${KEY:0:8}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+          gh auth setup-git   # let git push with the workflow token (checkout didn't store it)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          G="git -c core.hooksPath=/dev/null"   # never run git hooks from the workspace
+          $G switch -q -c "$BRANCH"
+          $G add -u -- . ':(exclude).github'   # only files already in the repository
+          $G commit -q -m "$TITLE" -m "Proposed by the uipath-troubleshoot skill for $WHAT $KEY."
+          $G push -q origin "$BRANCH"
+
+          {
+            echo "Proposed automatically by the uipath-troubleshoot skill while investigating $WHAT \`$KEY\`."
+            echo
+            if [ -n "$ISSUE_URL" ]; then echo "Fixes #${ISSUE_URL##*/} · [Workflow run]($RUN_URL)"; else echo "[Workflow run]($RUN_URL)"; fi
+            echo
+            echo "> [!IMPORTANT]"
+            echo "> This change was not compiled or run. Open it in Studio, build and test it, and bump the version before publishing."
+            echo
+            if [ -s fix.md ]; then tail -n +2 fix.md; fi
+          } | cap 60000 > pr.md
+          gh label create troubleshoot --color B60205 --force >/dev/null 2>&1 || true
+          PR_URL=$(gh pr create --draft --base "$BASE_BRANCH" --head "$BRANCH" --title "$TITLE" \
+            --body-file pr.md --label troubleshoot)
+          echo "Opened draft PR $PR_URL" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "PR_URL=$PR_URL" >> "$GITHUB_ENV"
+          if [ -n "$ISSUE_URL" ]; then gh issue comment "${ISSUE_URL##*/}" --body "Proposed code fix (draft PR): $PR_URL" >/dev/null; fi
+
+      # Optional (JIRA_PROJECT_KEY set): a Jira ticket with the report, linking the issue and the PR.
+      - name: Create a Jira ticket
+        if: success() && vars.JIRA_PROJECT_KEY != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JIRA_BASE_URL: ${{ vars.JIRA_BASE_URL }}
+          JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY }}
+          JIRA_ISSUE_TYPE: ${{ vars.JIRA_ISSUE_TYPE || 'Bug' }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          md2jira() {   # Markdown report → Jira wiki markup (headings, lists, bold, links, code, tables)
+          python3 -I -X utf8 - "$1" <<'PY'   # -I: never import modules from the workspace
+          import re, sys
+          def inline(t):
+              codes = []
+              def keep(m):
+                  codes.append(m.group(1)); return "\x00%d\x00" % (len(codes) - 1)
+              t = re.sub(r"`([^`]+)`", keep, t)
+              t = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"[\1|\2]", t)
+              t = re.sub(r"\*\*(.+?)\*\*", r"*\1*", t)
+              return re.sub(r"\x00(\d+)\x00", lambda m: "{{" + codes[int(m.group(1))].replace("{", "\\{").replace("}", "\\}") + "}}", t)
+          out, code = [], False
+          for line in open(sys.argv[1], encoding="utf-8").read().splitlines():
+              if re.match(r"^\s*```", line):
+                  out.append("{code}"); code = not code; continue
+              if code:
+                  out.append(line); continue
+              if re.match(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$", line) and out and out[-1].startswith("|"):
+                  cells = [c.strip() for c in out[-1].strip().strip("|").split("|")]
+                  out[-1] = "||" + "||".join(cells) + "||"; continue
+              m = re.match(r"^(#{1,6})\s+(.*)$", line)
+              if m:
+                  out.append("h%d. %s" % (len(m.group(1)), inline(m.group(2)))); continue
+              m = re.match(r"^(\s*)[-*+]\s+(.*)$", line)
+              if m:
+                  out.append("*" * (len(m.group(1)) // 2 + 1) + " " + inline(m.group(2))); continue
+              m = re.match(r"^(\s*)\d+[.)]\s+(.*)$", line)
+              if m:
+                  out.append("#" * (len(m.group(1)) // 2 + 1) + " " + inline(m.group(2))); continue
+              out.append("----" if re.match(r"^\s*(-{3,}|\*{3,})\s*$", line) else inline(line))
+          if code:
+              out.append("{code}")
+          print("\n".join(out))
+          PY
+          }
+          cap() {   # keep text under a size limit, cutting at a line break (GitHub rejects issue bodies over 65,536 characters)
+            awk -v max="$1" '{ n += length($0) + 1; if (n > max) { print ""; print "_(truncated: the full text is in the workflow run)_"; exit } print }'
+          }
+          if [ -z "$JIRA_BASE_URL" ] || [ -z "$JIRA_EMAIL" ] || [ -z "$JIRA_API_TOKEN" ]; then
+            echo "::error::Set the JIRA_BASE_URL variable and the JIRA_EMAIL and JIRA_API_TOKEN secrets."
+            exit 1
+          fi
+          # Jira wiki markup: links first, then the report converted from Markdown
+          {
+            echo "Opened automatically by the uipath-troubleshoot skill."
+            echo
+            echo "*Orchestrator ${KIND,,}:* $KEY (folder $JOB_FOLDER)"
+            if [ -n "$ISSUE_URL" ]; then echo "*GitHub issue:* $ISSUE_URL"; fi
+            if [ -n "$PR_URL" ]; then echo "*Proposed code fix (draft PR):* $PR_URL"; fi
+            echo "*Workflow run:* $RUN_URL"
+            echo
+            echo "----"
+            md2jira report.md | cap 28000
+          } > jira-description.txt
+          jq -n --arg p "$JIRA_PROJECT_KEY" --arg t "$JIRA_ISSUE_TYPE" \
+            --arg s "UiPath ${TITLE_TEXT,,}: $KEY" --rawfile d jira-description.txt \
+            '{fields: {project: {key: $p}, issuetype: {name: $t}, summary: $s, description: $d, labels: ["uipath-troubleshoot"]}}' > jira.json
+          CODE=$(curl -sS -o jira-response.json -w '%{http_code}' -X POST "${JIRA_BASE_URL%/}/rest/api/2/issue" \
+            -u "$JIRA_EMAIL:$JIRA_API_TOKEN" -H "Content-Type: application/json" --data @jira.json)
+          if [ "$CODE" -ge 300 ]; then
+            echo "::error::Jira returned HTTP $CODE: $(head -c 500 jira-response.json)"
+            exit 1
+          fi
+          KEY=$(jq -r .key jira-response.json)
+          echo "Jira ticket: ${JIRA_BASE_URL%/}/browse/$KEY" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ISSUE_URL" ]; then gh issue comment "${ISSUE_URL##*/}" --body "Jira ticket: [$KEY](${JIRA_BASE_URL%/}/browse/$KEY)" >/dev/null; fi
