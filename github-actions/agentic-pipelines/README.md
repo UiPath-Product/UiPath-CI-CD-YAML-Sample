@@ -61,7 +61,7 @@ These workflows work for pull requests from branches in the same repository. A p
 
 **Commits from `@claude` don't re-run the review.** GitHub doesn't start workflows for pushes made with the workflow token, so the required **Agent review** check stays pending on Claude's commit. Push again or close and reopen the pull request to re-run it, or pass a [GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/making-authenticated-api-requests-with-a-github-app-in-a-github-actions-workflow) token as `github_token` in `pr-review-on-mention.yml`, whose pushes do start workflows.
 
-**The `@claude` workflow has no general shell.** Claude can edit files in the workspace, run `uip rpa validate`, `uip rpa build`, `git status` and `git restore`, and commit and push through the action's own git commands, which push only to the pull request's branch. Text anyone wrote earlier in the pull request reaches Claude when a collaborator mentions it, so keep that list short.
+**The `@claude` workflow has no general shell.** Claude can edit files in the workspace, run `uip rpa validate`, and commit and push through the action's own git commands, which push only to the pull request's branch. It can't edit `project.json`, NuGet configuration, MSBuild files or `.uipath/`, because a build runs what those files say. The workflow builds Claude's commit in a later step that has no token. Text anyone wrote earlier in the pull request reaches Claude when a collaborator mentions it, so keep that list short.
 
 ### Match the runner to the project
 

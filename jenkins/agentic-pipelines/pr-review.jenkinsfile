@@ -190,7 +190,6 @@ Steps:
    pre-existing.
 3. For a changed .xaml whose diagnostics you need scoped to that one file, run
    uip rpa validate --file-path \\"<file>\\" --project-dir \\"$PROJECT_DIR\\".
-   Re-run uip rpa build only to test a hypothesis about a fix.
 4. Review the diff for defects the conventions describe, plus correctness, error
    handling, and naming.
 5. Write your findings to files under review/:
@@ -209,7 +208,7 @@ finding.
 
 Report only genuine problems. No praise, no restating the diff. If the pull
 request is clean, say so in one short summary." \
-                          --allowedTools "Read(./**)" "Glob(./**)" "Grep(./**)" "Bash(uip rpa validate:*)" "Bash(uip rpa build:*)" "Edit(./review/**)" \
+                          --allowedTools "Read(./**)" "Glob(./**)" "Grep(./**)" "Bash(uip rpa validate:*)" "Edit(./review/**)" \
                           --disallowedTools "Read(//proc/**)" "Read(./.git/**)" "Read(~/.uip/**)" "Read(~/.uipath/**)" "Read(~/.config/**)" "Read(~/.ssh/**)" "Read(~/.claude/.credentials.json)" "Read(~/.git-credentials)" "Read(~/.netrc)" "Read(~/.npmrc)" "Edit(./.git/**)" \
                           --max-turns 60 2>&1 | tee claude-output.txt
                         exit 0   # the last stage grades the result

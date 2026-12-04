@@ -52,7 +52,7 @@ Claude never gets the GitHub token. Only the Check and Post findings stages have
 - **Each run starts clean.** Jenkins reuses workspaces, so `review/` is deleted before every review; an earlier run's verdict is never graded.
 - **Only pull requests are reviewed.** Every stage uses `when { changeRequest() }`, so branch builds do nothing.
 - **The build checks the merge result,** if your branch source merges pull requests with the target branch, which is the default. The diff Claude reads is the pull request's own changes. If the target branch changed the same lines, an inline comment can be rejected or land a few lines off.
-- **Private feeds.** `uip login` runs inside its own `withCredentials` block, and Claude's stage doesn't get the UiPath credentials. If Claude's own `uip rpa build` or `uip rpa validate` then can't reach the feed, add the UiPath credentials to the Review stage too, and accept that Claude can then read them.
+- **Private feeds.** `uip login` runs inside its own `withCredentials` block, and Claude's stage doesn't get the UiPath credentials. If Claude's `uip rpa validate` then can't reach the feed, add the UiPath credentials to the Review stage too, and accept that Claude can then read them.
 - **Secrets** are bound only inside `withCredentials`, and every `sh` step is single-quoted, so Groovy never interpolates a secret. This is the same pattern as the [solution management](../solution-management/README.md#credentials) samples.
 - **Cost and run time:** `--max-turns 60`, a 25-minute timeout, at most `MAX_INLINE_COMMENTS` (default 30) inline comments, and a new push cancels the review it supersedes.
 

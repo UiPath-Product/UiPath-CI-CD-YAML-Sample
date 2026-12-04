@@ -23,7 +23,9 @@
 # Security: this job holds `contents: write` and pushes commits. Keep the
 # collaborator check, and keep --allowedTools no broader than the edits require.
 # Text anyone wrote earlier in the pull request reaches Claude when a
-# collaborator mentions it, so Claude gets no shell beyond the commands below.
+# collaborator mentions it, so Claude gets no shell beyond `uip rpa validate`,
+# can't edit the files that control a build, and doesn't build the project
+# itself: a step after Claude does, with no token.
 #
 # Commits pushed with the workflow token don't start other workflows, so
 # pr-review.yml doesn't run on Claude's commit and the required check stays
@@ -101,11 +103,14 @@ jobs:
               core.setFailed(`Author association ${assoc} is not permitted to invoke the agent.`);
             }
 
-      # The same setup as pr-review.yml, in the same order, without its Build
-      # step: this job builds from inside the prompt, after it edits.
+      # The same setup as pr-review.yml, in the same order. The build runs after
+      # Claude, in its own step.
       - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
         with:
           fetch-depth: 0
+          # The action sets up its own push credentials and removes them when
+          # Claude finishes, so the build step after it has no token.
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -163,19 +168,16 @@ jobs:
             Rules:
             - Read the relevant files before editing. Change only what is necessary.
             - After editing any .xaml, check it with
-              `uip rpa validate --file-path "<file>" --project-dir "${{ env.PROJECT_DIR }}"`,
-              then run `uip rpa build "${{ env.PROJECT_DIR }}"` once before you
-              commit. uip rpa validate exits 1 when it finds an error, and its output
-              lists the diagnostics; the build's exit code is what tells you the project
-              is sound.
-              Do not commit a project that fails to build. Fix it, or explain why
-              you cannot.
-            - `uip rpa build` consumes the tracked entry-points.json as a packaging
-              artifact and leaves it deleted. Run
-              `git restore "${{ env.PROJECT_DIR }}/entry-points.json"` after every
-              build, and never commit its deletion.
-            - If you make changes, commit them with a descriptive message and push
-              to the pull request branch with the git commands you are given.
+              `uip rpa validate --file-path "<file>" --project-dir "${{ env.PROJECT_DIR }}"`.
+              It exits 1 when it finds an error, and its output lists the
+              diagnostics. Do not commit a file that fails validation. Fix it, or
+              explain why you cannot. The workflow builds the project after you
+              push.
+            - You cannot edit project.json, NuGet configuration, MSBuild files or
+              .uipath/. If the change needs that, describe it instead.
+            - If you make changes, stage only the files you changed, by name, then
+              commit them with a descriptive message and push to the pull request
+              branch with the git commands you are given.
             - If you cannot make a change confidently, explain why instead of
               guessing.
             - You cannot edit anything under .github/workflows/: the workflow
@@ -187,9 +189,21 @@ jobs:
           # branch). acceptEdits allows edits inside the workspace only, and denies
           # what no rule covers. Reads of /proc, .git (the action writes its token
           # into .git/config) and credential folders are denied.
+          # No `uip rpa build` and no other git commands: a build runs what the
+          # project says, and `git restore --pathspec-from-file` prints any file it
+          # is given. Edits to the files that control a build are denied.
           claude_args: |
             --setting-sources user
             --permission-mode acceptEdits
             --max-turns 60
-            --allowedTools "Bash(uip rpa validate:*),Bash(uip rpa build:*),Bash(git status:*),Bash(git restore:*)"
-            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(~/.uip/**),Read(~/.uipath/**),Read(~/.config/**),Read(~/.ssh/**),Read(~/.claude/.credentials.json),Read(~/.git-credentials),Read(~/.netrc),Read(~/.npmrc),Edit(./.git/**),Edit(./.github/**)"
+            --allowedTools "Bash(uip rpa validate:*)"
+            --disallowedTools "Read(//proc/**),Read(./.git/**),Read(~/.uip/**),Read(~/.uipath/**),Read(~/.config/**),Read(~/.ssh/**),Read(~/.claude/.credentials.json),Read(~/.git-credentials),Read(~/.netrc),Read(~/.npmrc),Edit(./.git/**),Edit(./.github/**),Edit(./.uipath/**),Edit(./**/project.json),Edit(./**/nuget.config),Edit(./**/NuGet.Config),Edit(./**/NuGet.config),Edit(./**/*.props),Edit(./**/*.targets),Edit(./**/*.csproj)"
+
+      # Build what Claude left in the workspace, which is what it pushed. This
+      # step doesn't run Claude and has no token: the action removed its push
+      # credentials when Claude finished, and checkout persisted none. A red
+      # build here fails the run, so the commenter sees it.
+      - name: Build Claude's changes
+        run: |
+          set -euo pipefail
+          uip rpa build "$PROJECT_DIR"

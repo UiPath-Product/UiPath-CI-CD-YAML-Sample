@@ -102,6 +102,7 @@ jobs:
       - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
         with:
           fetch-depth: 0    # full history, so the agent can diff against the base ref
+          persist-credentials: false   # no token in .git/config for the build or later steps
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -219,9 +220,7 @@ jobs:
             3. For a changed .xaml whose diagnostics you need scoped to that one
                file, run
                `uip rpa validate --file-path "<file>" --project-dir "${{ env.PROJECT_DIR }}"`.
-               It is much faster than re-validating the project. Re-run
-               `uip rpa build "${{ env.PROJECT_DIR }}"` only to test a hypothesis
-               about a fix.
+               It is much faster than re-validating the project.
             4. Review the diff for defects the conventions describe, plus
                correctness, error handling, and naming.
             5. Post the findings:
@@ -246,8 +245,10 @@ jobs:
           # comment inline, and write its summary and verdict, nothing else.
           # - No `gh` commands: `gh pr comment --body-file` posts any file,
           #   including ones a Read deny covers, such as /proc/self/environ.
-          # - Two narrow uip patterns rather than `Bash(uip:*)`: the session on
-          #   this runner can reach the tenant, and a reviewer has no business there.
+          # - One narrow uip pattern rather than `Bash(uip:*)`: the session on this
+          #   runner can reach the tenant, and a reviewer has no business there.
+          #   No `uip rpa build`: the Build step already ran it, and Claude can't
+          #   change the project, so a rebuild would show nothing new.
           # - Writes are limited to the two output files. Reads of /proc, .git
           #   (the action writes its token into .git/config) and the folders where
           #   uip and other tools keep credentials are denied.
@@ -258,7 +259,7 @@ jobs:
             --setting-sources user
             --permission-mode default
             --max-turns 60
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Read,Glob,Grep,Bash(uip rpa validate:*),Bash(uip rpa build:*),Edit(./review-verdict.txt),Edit(./review-summary.md)"
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Read,Glob,Grep,Bash(uip rpa validate:*),Edit(./review-verdict.txt),Edit(./review-summary.md)"
             --disallowedTools "Read(//proc/**),Read(./.git/**),Read(~/.uip/**),Read(~/.uipath/**),Read(~/.config/**),Read(~/.ssh/**),Read(~/.claude/.credentials.json),Read(~/.git-credentials),Read(~/.netrc),Read(~/.npmrc),Edit(./.git/**)"
 
       # Post what Claude wrote. This step doesn't run Claude, and sends its text
