@@ -62,8 +62,9 @@ pipeline {
     }
 
     stages {
-        // Only pull request builds, and not drafts. Re-run the build (or push)
-        // after marking a draft ready for review.
+        // Only pull request builds, and not drafts. A skipped build would report a
+        // green status for this commit, so a draft fails the build instead. Re-run
+        // the build (or push) after marking the draft ready for review.
         stage('Check') {
             when { changeRequest() }
             steps {
@@ -95,6 +96,9 @@ pipeline {
                             gh api -H "Accept: application/vnd.github.diff" "repos/$REPO/compare/$CHANGE_TARGET...$HEAD_SHA" > pr.diff
                         '''
                         echo "Pull request #${env.CHANGE_ID} on ${env.REPO} at ${env.HEAD_SHA}, draft: ${env.IS_DRAFT}"
+                        if (env.IS_DRAFT == 'true') {
+                            error("Draft pull requests aren't reviewed. Mark it ready for review, then run the build again.")
+                        }
                     }
                 }
             }

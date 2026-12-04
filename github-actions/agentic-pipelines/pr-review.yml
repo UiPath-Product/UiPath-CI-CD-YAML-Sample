@@ -137,6 +137,11 @@ jobs:
       # The deterministic half of the gate. `uip rpa build` runs the workflow
       # analyzer and the compiler, and a non-zero exit fails the check on its
       # own. No model gets a vote on whether the project compiles.
+      # A verdict committed in the pull request must never be graded: remove it
+      # before Claude runs, so the gate reads only what this run's review wrote.
+      - name: Clear any committed verdict
+        run: rm -f review-verdict.txt
+
       - name: Build
         id: build
         # Keep going on failure: a red build is exactly the run whose output the
@@ -224,10 +229,13 @@ jobs:
           # diff, validate, comment, and write its verdict, nothing else. Two
           # narrow uip patterns rather than `Bash(uip:*)`: the session on this
           # runner can reach the tenant, and a reviewer has no business there.
+          # Writes are limited to the verdict file, and reads of /proc and the
+          # folders where uip and other tools keep credentials are denied.
           claude_args: |
             --setting-sources user
             --max-turns 60
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Read,Glob,Grep,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Bash(uip rpa validate:*),Bash(uip rpa build:*),Write"
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Read,Glob,Grep,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Bash(uip rpa validate:*),Bash(uip rpa build:*),Edit(./review-verdict.txt)"
+            --disallowedTools "Read(//proc/**),Read(~/.uip/**),Read(~/.uipath/**),Read(~/.config/**),Read(~/.ssh/**),Read(~/.claude/.credentials.json),Read(~/.git-credentials),Read(~/.netrc),Read(~/.npmrc),Edit(./.git/**)"
 
       - name: Gate the merge
         # Both halves of the gate, graded here so the review comments land either

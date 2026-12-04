@@ -74,16 +74,19 @@ jobs:
           packageType: sdk
           version: $(DOTNET_VERSION)
 
-      # Drafts are unfinished by definition. Build validation also runs on draft
-      # pull requests, so check and skip the rest of the job. Queue the run again
-      # (or push) after publishing the draft.
+      # Drafts are unfinished by definition. A skipped run would count as a passed
+      # build validation for this commit, so a draft fails the run instead. Queue
+      # the run again (or push) after publishing the draft.
       - bash: |
           set -euo pipefail
           URL="$(System.CollectionUri)$(System.TeamProjectId)/_apis/git/repositories/$(Build.Repository.ID)/pullRequests/$(System.PullRequest.PullRequestId)?api-version=7.1"
           DRAFT=$(curl -fsS -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" "$URL" | jq -r '.isDraft // false')
           echo "Draft: $DRAFT"
-          echo "##vso[task.setvariable variable=IS_DRAFT]$DRAFT"
-        displayName: Skip draft pull requests
+          if [ "$DRAFT" = "true" ]; then
+            echo "##vso[task.logissue type=error]Draft pull requests aren't reviewed. Publish it, then queue this run again."
+            exit 1
+          fi
+        displayName: Stop on draft pull requests
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
 
@@ -95,7 +98,7 @@ jobs:
           uip update
           uip --version
         displayName: Install UiPath CLI
-        condition: and(succeeded(), ne(variables['IS_DRAFT'], 'true'))
+        condition: succeeded()
 
       # Needed only when dependencies resolve from Orchestrator or another
       # private feed. An undefined variable reaches the script as the literal
@@ -108,7 +111,7 @@ jobs:
             --client-secret env.UIPATH_CLIENT_SECRET \
             --tenant "$UIPATH_TENANT"
         displayName: Authenticate
-        condition: and(succeeded(), ne(variables['IS_DRAFT'], 'true'))
+        condition: succeeded()
         env:
           UIPATH_CLIENT_ID:     $(UIPATH_CLIENT_ID)
           UIPATH_CLIENT_SECRET: $(UIPATH_CLIENT_SECRET)
@@ -122,7 +125,7 @@ jobs:
           if [ "${PIPESTATUS[0]}" -eq 0 ]; then echo success > build-outcome.txt; else echo failure > build-outcome.txt; fi
           echo "Build: $(cat build-outcome.txt)"
         displayName: Build
-        condition: and(succeeded(), ne(variables['IS_DRAFT'], 'true'))
+        condition: succeeded()
         # Output here can include text from the pull request. Block logging
         # commands that could set variables or change PATH for later steps.
         target:
@@ -135,7 +138,7 @@ jobs:
           claude --version
           uip skills install --agent claude   # needs the claude binary on PATH
         displayName: Install Claude Code and UiPath skills
-        condition: and(succeeded(), ne(variables['IS_DRAFT'], 'true'))
+        condition: succeeded()
 
       # The diff of the pull request's own changes. The checkout is the merge
       # commit that was built; its parents are the target branch and the source
@@ -151,7 +154,7 @@ jobs:
           rm -rf review && mkdir review   # never grade a verdict left by an earlier run
           echo "Changed files:"; git diff --name-only "$TARGET_SHA...$SOURCE"
         displayName: Prepare the diff
-        condition: and(succeeded(), ne(variables['IS_DRAFT'], 'true'))
+        condition: succeeded()
 
       # Claude gets the Claude credential only, and no Azure DevOps token. It loads
       # no settings or hooks from the repository (--setting-sources user), can't
@@ -206,7 +209,7 @@ jobs:
           tail -n 40 claude-output.txt | sed 's/##/# #/g'   # show the end of Claude's output, with logging commands defused
           exit 0   # the last step grades the result
         displayName: Review the pull request
-        condition: and(succeeded(), ne(variables['IS_DRAFT'], 'true'))
+        condition: succeeded()
         # Output here can include text from the pull request. Block logging
         # commands that could set variables or change PATH for later steps.
         target:
@@ -246,7 +249,7 @@ jobs:
             done
           fi
         displayName: Post the findings
-        condition: and(succeededOrFailed(), ne(variables['IS_DRAFT'], 'true'))
+        condition: succeededOrFailed()
         # Output here can include text from the pull request. Block logging
         # commands that could set variables or change PATH for later steps.
         target:
@@ -276,4 +279,4 @@ jobs:
           esac
           exit "$status"
         displayName: Gate the merge
-        condition: and(succeededOrFailed(), ne(variables['IS_DRAFT'], 'true'))
+        condition: succeededOrFailed()

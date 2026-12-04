@@ -44,7 +44,7 @@ For Windows-target projects, change `vmImage` to `windows-latest`. The scripts u
 
 ## Things to know
 
-- **Drafts are skipped.** Azure DevOps doesn't normally queue build validation for drafts; the pipeline also checks, in case a run is queued by hand. Queue the run again, or push, after you publish the draft.
+- **Drafts fail the run.** Azure DevOps doesn't normally queue build validation for drafts; if a run is queued anyway, it fails instead of passing, so a draft never gets a green check without a review. Queue the run again, or push, after you publish the draft.
 - **The build checks the merge result.** Azure DevOps builds the pull request merged into the target branch. The diff Claude reads is the pull request's own changes, taken from the merge commit's two parents, so no fetch or repository credential is needed. If the target branch changed the same lines, an inline comment can land a few lines off.
 - **Project names with spaces** work: the REST calls use `System.TeamProjectId`.
 - **Private feeds.** `uip login` runs in its own step, and Claude's step doesn't get the UiPath credentials. If Claude's own `uip rpa build` or `uip rpa validate` then can't reach the feed, map `UIPATH_CLIENT_ID` and `UIPATH_CLIENT_SECRET` into the review step too, and accept that Claude can then read them.

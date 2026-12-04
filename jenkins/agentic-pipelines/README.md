@@ -46,7 +46,7 @@ Claude never gets the GitHub token. Only the Check and Post findings stages have
 
 ## Things to know
 
-- **Drafts are skipped.** The Check stage asks GitHub whether the pull request is a draft and skips the rest. Run the build again, or push, after you mark it ready for review.
+- **Drafts fail the build.** The Check stage asks GitHub whether the pull request is a draft and fails, so a draft never gets a green status without a review. Run the build again, or push, after you mark it ready for review.
 - **The review is pinned to the built revision.** The Check stage confirms the pull request head is the commit this build checked out, and stops if someone pushed in between. The diff comes from the GitHub compare API, so the agent needs no git credential.
 - **Each run starts clean.** Jenkins reuses workspaces, so `review/` is deleted before every review; an earlier run's verdict is never graded.
 - **Only pull requests are reviewed.** Every stage uses `when { changeRequest() }`, so branch builds do nothing.
