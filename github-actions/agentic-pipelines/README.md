@@ -23,7 +23,9 @@ Two workflows, one per mode of the [Claude Code GitHub Action](https://code.clau
 The review check has two independent halves:
 
 - **Build:** `uip rpa build` runs as a workflow step before Claude starts. Claude can't skip it or overrule it.
-- **Review:** Claude reads your context file, runs `uip rpa validate` on changed files, posts inline comments and one summary comment, and writes `CLEAN` or `BLOCKERS` to a verdict file. The last step grades the verdict fail-closed: a missing or unrecognized verdict fails the check.
+- **Review:** Claude reads your context file and the diff, runs `uip rpa validate` on changed files, posts inline comments, and writes a summary and `CLEAN` or `BLOCKERS` to files. A step that doesn't run Claude posts the summary. The last step grades the verdict fail-closed: a missing or unrecognized verdict fails the check.
+
+Claude runs with a strict tool list (`--permission-mode default`) and no `gh` or general shell commands. The UiPath secret goes only to the login step, and Claude can't read `/proc`, `.git` (where the action keeps its token) or the folders where `uip` and other tools keep credentials. The summary step refuses to post anything that looks like a credential.
 
 ### What each piece contributes
 
@@ -42,6 +44,7 @@ The review check has two independent halves:
 2. Commit a frozen **`.uipath/config.json`** at the repository root. The workflows read the CLI, tool and skills versions from it.
 3. Add the secrets and variables below.
 4. Make the **Agent review** check required in your branch protection or ruleset.
+5. **Protect the workflow files.** A pull request runs the workflow as the pull request has it, so a pull request that edits `.github/workflows/` can make the check pass. Require a code owner's review for that folder (CODEOWNERS plus the ruleset's **Require review from Code Owners**).
 
 | Name | Type | Value |
 |---|---|---|
@@ -54,7 +57,11 @@ The review check has two independent halves:
 
 Store the values at repository or organization level. Environment-level secrets and variables resolve empty here, because no job declares `environment:`.
 
-These workflows work for pull requests from branches in the same repository. A pull request from a fork gets no repository secrets and a read-only token, so Claude can't authenticate or post findings.
+These workflows work for pull requests from branches in the same repository. A pull request from a fork gets no repository secrets and a read-only token, so Claude can't authenticate or post findings. The `@claude` workflow refuses pull requests from forks: a comment-triggered run holds the secrets and a write token, and the code would belong to someone outside the repository.
+
+**Commits from `@claude` don't re-run the review.** GitHub doesn't start workflows for pushes made with the workflow token, so the required **Agent review** check stays pending on Claude's commit. Push again or close and reopen the pull request to re-run it, or pass a [GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/making-authenticated-api-requests-with-a-github-app-in-a-github-actions-workflow) token as `github_token` in `pr-review-on-mention.yml`, whose pushes do start workflows.
+
+**The `@claude` workflow has no general shell.** Claude can edit files in the workspace, run `uip rpa validate`, and commit and push through the action's own git commands, which push only to the pull request's branch. It can't edit `project.json`, NuGet configuration, MSBuild files or `.uipath/`, because a build runs what those files say. A separate job builds Claude's commit with a read-only token, no secrets and no UiPath session, because a build can run code from the project, and on a hosted runner that code can read the memory of the job it runs in. Projects that need `uip login` to build can't build there; push again to run the review on Claude's commit. Text anyone wrote earlier in the pull request reaches Claude when a collaborator mentions it, so keep that list short.
 
 ### Match the runner to the project
 

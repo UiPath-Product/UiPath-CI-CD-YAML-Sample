@@ -20,7 +20,7 @@ The check has two independent halves:
 
 A separate step posts the summary as a pull request comment and each finding as an inline comment, through the pull request threads REST API. The last step fails the run if the build failed, or if the verdict is `BLOCKERS`, missing or unrecognized.
 
-Claude never gets an Azure DevOps token. Only the posting step has `System.AccessToken`, and it sends Claude's text as data. Claude loads no settings or hooks from the repository (`--setting-sources user`), can't read `/proc` or the folders where `uip` and other tools keep credentials, and can write only under `review/`. The build, review and posting steps run with restricted logging commands, so output that includes pull request text can't set pipeline variables. Before posting, the pipeline refuses to publish anything that looks like a credential (a `sk-ant-` key or token, or a JWT).
+Claude never gets an Azure DevOps token. Only the posting step has `System.AccessToken`, and it sends Claude's text as data. Claude loads no settings or hooks from the repository (`--setting-sources user`), can't read `/proc` or the folders where `uip` and other tools keep credentials, and can write only under `review/`. Every step except the one that prepares the diff runs with restricted logging commands, so output that includes pull request text can't set pipeline variables or change `PATH`. That one step prints nothing from the pull request, only a count of changed files. Pull request values reach scripts as environment variables, never as `$(...)` macros, and the `uip` version from `.uipath/config.json` must be a plain version number. Before posting, the pipeline refuses to publish anything that looks like a credential (a `sk-ant-` key or token, or a JWT).
 
 ## Setup
 
@@ -40,6 +40,8 @@ Claude never gets an Azure DevOps token. Only the posting step has `System.Acces
 5. **Let the build service comment on pull requests:** Project settings → Repositories → your repository → Security → **\<project\> Build Service (\<organization\>)** → **Contribute to pull requests**: Allow.
 6. **Run it on pull requests:** Repos → Branches → `main` → Branch policies → **Build validation** → add this pipeline and set it to **Required**. A `pr:` trigger in YAML does nothing for Azure Repos; the branch policy starts the pipeline.
 
+7. **Protect the pipeline file.** A pull request runs the YAML as the pull request has it, so a pull request that edits this file can make the check pass. Add a **Require a minimum number of reviewers** policy with a path filter on the file, or **Automatically included reviewers** for it.
+
 For Windows-target projects, change `vmImage` to `windows-latest`. The scripts use `bash`, which Microsoft-hosted Windows agents also have.
 
 ## Things to know
@@ -47,7 +49,7 @@ For Windows-target projects, change `vmImage` to `windows-latest`. The scripts u
 - **Drafts fail the run.** Azure DevOps doesn't normally queue build validation for drafts; if a run is queued anyway, it fails instead of passing, so a draft never gets a green check without a review. Queue the run again, or push, after you publish the draft.
 - **The build checks the merge result.** Azure DevOps builds the pull request merged into the target branch. The diff Claude reads is the pull request's own changes, taken from the merge commit's two parents, so no fetch or repository credential is needed. If the target branch changed the same lines, an inline comment can land a few lines off.
 - **Project names with spaces** work: the REST calls use `System.TeamProjectId`.
-- **Private feeds.** `uip login` runs in its own step, and Claude's step doesn't get the UiPath credentials. If Claude's own `uip rpa build` or `uip rpa validate` then can't reach the feed, map `UIPATH_CLIENT_ID` and `UIPATH_CLIENT_SECRET` into the review step too, and accept that Claude can then read them.
+- **Private feeds.** `uip login` runs in its own step, and Claude's step doesn't get the UiPath credentials. If Claude's `uip rpa validate` then can't reach the feed, map `UIPATH_CLIENT_ID` and `UIPATH_CLIENT_SECRET` into the review step too, and accept that Claude can then read them.
 - **Cost and run time:** `--max-turns 60`, a 25-minute job timeout, and at most `MAX_INLINE_COMMENTS` (default 30) inline comments.
 
 This pipeline hasn't been run end to end yet. The scripts pass a syntax check, and the merge gate was tested with every verdict case.

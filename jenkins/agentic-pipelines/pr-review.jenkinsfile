@@ -99,6 +99,11 @@ pipeline {
                         if (env.IS_DRAFT == 'true') {
                             error("Draft pull requests aren't reviewed. Mark it ready for review, then run the build again.")
                         }
+                        // Every later stage runs only when IS_DRAFT is exactly 'false'. Any
+                        // other answer would skip them all and end the build green.
+                        if (env.IS_DRAFT != 'false') {
+                            error("Could not tell whether the pull request is a draft (got '${env.IS_DRAFT}').")
+                        }
                     }
                 }
             }
@@ -111,6 +116,9 @@ pipeline {
                     set -euo pipefail
                     # The frozen .uipath/config.json holds the CLI, tool and skills versions.
                     CLI_PIN=$(node -p "require('./.uipath/config.json').versions.cli")
+                    # The pull request controls this file. Accept a plain version only, never
+                    # a tag, URL or alias that would install another package.
+                    [[ "$CLI_PIN" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || { echo "ERROR: versions.cli in .uipath/config.json is not a version: $CLI_PIN"; exit 1; }
                     npm install -g "@uipath/cli@$CLI_PIN"
                     uip update
                     npm install -g "@anthropic-ai/claude-code@$AGENT_VERSION"
@@ -182,7 +190,6 @@ Steps:
    pre-existing.
 3. For a changed .xaml whose diagnostics you need scoped to that one file, run
    uip rpa validate --file-path \\"<file>\\" --project-dir \\"$PROJECT_DIR\\".
-   Re-run uip rpa build only to test a hypothesis about a fix.
 4. Review the diff for defects the conventions describe, plus correctness, error
    handling, and naming.
 5. Write your findings to files under review/:
@@ -201,8 +208,8 @@ finding.
 
 Report only genuine problems. No praise, no restating the diff. If the pull
 request is clean, say so in one short summary." \
-                          --allowedTools "Read(./**)" "Glob(./**)" "Grep(./**)" "Bash(uip rpa validate:*)" "Bash(uip rpa build:*)" "Edit(./review/**)" \
-                          --disallowedTools "Read(//proc/**)" "Read(~/.uip/**)" "Read(~/.uipath/**)" "Read(~/.config/**)" "Read(~/.ssh/**)" "Read(~/.claude/.credentials.json)" "Read(~/.git-credentials)" "Read(~/.netrc)" "Read(~/.npmrc)" "Edit(./.git/**)" \
+                          --allowedTools "Read(./**)" "Glob(./**)" "Grep(./**)" "Bash(uip rpa validate:*)" "Edit(./review/**)" \
+                          --disallowedTools "Read(//proc/**)" "Read(./.git/**)" "Read(~/.uip/**)" "Read(~/.uipath/**)" "Read(~/.config/**)" "Read(~/.ssh/**)" "Read(~/.claude/.credentials.json)" "Read(~/.git-credentials)" "Read(~/.netrc)" "Read(~/.npmrc)" "Edit(./.git/**)" \
                           --max-turns 60 2>&1 | tee claude-output.txt
                         exit 0   # the last stage grades the result
                     '''
@@ -219,8 +226,8 @@ request is clean, say so in one short summary." \
                     sh '''#!/bin/bash
                         set -euo pipefail
                         # Refuse to post if Claude's text looks like a credential: a Claude key or token
-                        # (sk-ant-), or a JWT such as a cached uip session token.
-                        if grep -rqE 'sk-ant-|eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}' review/; then
+                        # (sk-ant-), a GitHub token, or a JWT such as a cached uip session token.
+                        if grep -rqE 'sk-ant-|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_|eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}' review/; then
                           echo "ERROR: the review output looks like it contains a credential. Nothing was posted."
                           exit 1
                         fi
