@@ -34,20 +34,24 @@ Trigger (job failed, schedule, or by hand)
 
 ## Daily summary: once or twice a day
 
-In `troubleshoot-daily-summary.yml`, change the `cron` line and keep `LOOKBACK_HOURS` equal to the time between runs, so every failure is looked at exactly once. Times are in UTC.
+In `troubleshoot-daily-summary.yml`, change the `cron` line (times are UTC):
 
-| How often | `cron` | `LOOKBACK_HOURS` |
-|---|---|---|
-| Once a day at 06:00 | `"0 6 * * *"` | `"24"` |
-| Twice a day, 06:00 and 18:00 | `"0 6,18 * * *"` | `"12"` |
-| Weekdays at 06:00 | `"0 6 * * 1-5"` | `"24"` (Monday's run misses the weekend; use `"72"` on Mondays if that matters) |
+| How often | `cron` |
+|---|---|
+| Once a day at 06:00 | `"0 6 * * *"` |
+| Twice a day, 06:00 and 18:00 | `"0 6,18 * * *"` |
+| Weekdays at 06:00 | `"0 6 * * 1-5"` (Monday's run covers the weekend) |
+
+Each run looks back to the previous successful scheduled run, plus a few minutes of overlap, so a run that starts late or is skipped leaves no gap. `LOOKBACK_HOURS` (default 24) is used only for the first run and for runs started by hand.
 
 Each run:
 1. lists the jobs that faulted and the transactions that failed since the last run, in every folder the external application can see;
 2. groups them (same process + same error = one problem);
 3. stops if nothing failed, so there's no Claude usage on quiet days;
 4. investigates the biggest groups, at most `MAX_INVESTIGATIONS` (default 3) per run;
-5. opens one summary issue with a table of all failures and the reports.
+5. opens one summary issue with a table of all failures and the reports (labelled `troubleshoot-summary`; a summary doesn't stop the next one from investigating a process that keeps failing).
+
+If a folder can't be read even after retries, the run still reports what it could read, then ends as failed, so the next run looks back to the last successful one and catches up.
 
 Run it by hand with **dry run** ticked to see the grouped list without using Claude or opening an issue.
 
@@ -63,6 +67,11 @@ Every 15 min:  GitHub → Orchestrator: "which jobs faulted or transactions fail
 ```
 
 No webhook or relay is needed: besides the read-only external application, nothing is set up in UiPath. Each check looks back to the previous successful check, plus a few minutes of overlap, so a run that starts late doesn't miss anything. Jobs and transactions already mentioned in an issue are skipped.
+
+- **More problems than `MAX_INVESTIGATIONS` (default 3) in one check:** the extra ones get an issue "Failed, not investigated yet" with the list of failures, so nothing is lost. Run the on-demand workflow on one of them, or raise the limit.
+- **A folder that can't be read even after retries:** the run reports what it could read, then ends as failed, so the next check looks back to the last successful one and catches up.
+- **Started by hand with a job key:** that job is investigated even if it was already reported or its process isn't in `UIP_WATCH_PROCESSES`.
+- **Polling and the daily summary share one concurrency group**, so they never investigate the same failure at the same time. GitHub keeps at most one waiting run per group and cancels an older waiting one; because every run looks back to the last successful one, a cancelled run only delays a report.
 
 To react faster, or only during working hours, change the `cron` line (times are UTC). GitHub's shortest interval is 5 minutes, and scheduled runs can start a few minutes late when GitHub is busy.
 
@@ -83,7 +92,7 @@ A process that works through a queue, such as one built on the REFramework, usua
 - **The process name** comes from the job that processed the item (the queue item's `ExecutorJobKey`), so transactions get the same `process: <name>` label and grouping as jobs. The agent reads the queue item, then that job and its logs.
 - **On demand:** `troubleshoot-on-demand.yml` takes a `queue_item_key` instead of a `job_key`, plus the folder.
 
-Each check reads the newest 100 failed items per folder (sorted by when they finished), which is plenty for a 15-minute or daily window. A queue that fails more than 100 items per window should be looked at anyway.
+Failed items are read newest first, page by page, until a page reaches back past the start of the window, so business exceptions can't push application exceptions out of view. Polling reads at most 2,000 failed items per folder per check, the daily summary at most 5,000; above that, a warning says so.
 
 ## Optional: seconds instead of minutes, with a relay
 
@@ -199,8 +208,9 @@ The output shows the app's `id` (use it as `UIP_TROUBLESHOOT_CLIENT_ID`) and its
 
 ## Security notes (draft)
 
-- Job logs and error messages are untrusted input to the agent. The samples limit the agent's tools (read files, write its report, run `uip`) and log in with a read-only application, so the agent can't change anything in Orchestrator.
+- Job logs and error messages are untrusted input to the agent. The samples limit the agent's tools (read files, run `uip`, write only its report and scratch files) and log in with a read-only application, so the agent can't change anything in Orchestrator.
+- The agent can never write under `.git` or `.github` or outside the repository, so it can't plant a git hook, a workflow or a git config for the later steps. Those steps also run git with hooks disabled and run Python in isolated mode (`python3 -I`), so a file the agent left in the workspace is never executed.
 - The step that runs the agent gets no GitHub or Jira token, and the checkout doesn't store the GitHub token in `.git/config`. Pushing branches, opening issues and PRs, and calling Jira happen in separate steps that don't run the agent.
-- With `TROUBLESHOOT_FIX_PR`, the agent may edit the source but never anything under `.github`, and its change only ever becomes a **draft** pull request for a person to review.
+- With `TROUBLESHOOT_FIX_PR`, the agent may also edit the source, and only changes to files already in the repository are committed. The change only ever becomes a **draft** pull request for a person to review.
 - Webhook and event data are passed to scripts through environment variables, never pasted into the script text.
 - Actions are pinned by commit SHA, as in the rest of this repository.

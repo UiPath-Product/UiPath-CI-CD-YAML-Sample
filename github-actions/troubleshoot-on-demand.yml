@@ -169,12 +169,14 @@ jobs:
           [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && unset ANTHROPIC_API_KEY
           mkdir -p scratch   # the agent's scratch folder (kept out of git)
 
-          # The agent may read files, write its report and scratch files, and run uip (whose login is read-only).
-          # With TROUBLESHOOT_FIX_PR it may also edit the source, but never anything under .github.
-          TOOLS=("Skill" "Read" "Grep" "Glob" "Write" "Bash(uip:*)" "Bash(jq:*)" "Bash(cat:*)" "Bash(ls:*)" "Edit(./scratch/**)")
-          NO_TOOLS=("Edit(./.github/**)")   # Edit rules cover every file-writing tool
+          # The agent may read files, run uip (whose login is read-only), and write only its report and
+          # scratch files. With TROUBLESHOOT_FIX_PR it may also edit the source in this repository. It can
+          # never write under .git or .github, so it can't plant a git hook or a workflow for later steps.
+          # (Edit rules cover every file-writing tool, including Write.)
+          TOOLS=("Skill" "Read" "Grep" "Glob" "Bash(uip:*)" "Bash(jq:*)" "Bash(cat:*)" "Bash(ls:*)" "Edit(./report.md)" "Edit(./scratch/**)")
+          NO_TOOLS=("Edit(./.github/**)" "Edit(./.git/**)")
           if [ "$FIX_PR" = "true" ]; then
-            TOOLS+=("Edit")
+            TOOLS+=("Edit(./**)")
             FIX_TEXT="Code fix: only if the root cause, or a defect that directly causes it, is in this \
           repository's source code and you are confident about a small, safe change, make that change by editing \
           the files (never anything under .github). Keep the edit minimal, keep the existing formatting, and do \
@@ -193,7 +195,7 @@ jobs:
           Write the final report as markdown to report.md with these sections: Summary, Root cause, Evidence, \
           Recommended fix (what to change, where, who should act), Confidence. $FIX_TEXT" \
             --allowedTools "${TOOLS[@]}" --disallowedTools "${NO_TOOLS[@]}" \
-            --max-turns 80 | tee claude-output.txt
+            --max-turns 80 | tee claude-output.txt || echo "::warning::Claude Code exited with an error; its output is used as the report."
 
           if grep -qiE "not logged in|invalid api key|credit balance" claude-output.txt; then
             echo "::error::Claude Code could not authenticate: $(head -c 200 claude-output.txt)"
@@ -203,17 +205,20 @@ jobs:
           test -s report.md || cp claude-output.txt report.md
 
       - name: Publish the report
-        if: ${{ !cancelled() }}   # also after a failed investigation, but not when the run is cancelled
+        if: ${{ !cancelled() && env.KEY != '' }}   # also after a failed investigation; not when cancelled or the key was invalid
         env:
           GH_TOKEN: ${{ github.token }}
           CREATE_ISSUE: ${{ inputs.create_issue }}
         run: |
+          cap() {   # keep text under a size limit, cutting at a line break (GitHub rejects issue bodies over 65,536 characters)
+            awk -v max="$1" '{ n += length($0) + 1; if (n > max) { print ""; print "_(truncated: the full text is in the workflow run)_"; exit } print }'
+          }
           [ -s report.md ] || echo "The investigation did not produce a report. See the workflow log." > report.md
           {
             echo "**$KIND:** \`$KEY\` · **Folder:** $JOB_FOLDER · **Run:** $RUN_URL"
             echo
             cat report.md
-          } > issue.md
+          } | cap 60000 > issue.md
           cat issue.md >> "$GITHUB_STEP_SUMMARY"
 
           if [ "$CREATE_ISSUE" = "true" ]; then
@@ -231,6 +236,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_BRANCH: ${{ github.ref_name }}
         run: |
+          cap() {   # keep text under a size limit, cutting at a line break (GitHub rejects issue bodies over 65,536 characters)
+            awk -v max="$1" '{ n += length($0) + 1; if (n > max) { print ""; print "_(truncated: the full text is in the workflow run)_"; exit } print }'
+          }
           if [ -z "$(git status --porcelain --untracked-files=no -- . ':(exclude).github')" ]; then
             echo "No code fix proposed (the fix is not a change to the source in this repository)." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -238,15 +246,16 @@ jobs:
           TITLE=""
           if [ -s fix.md ]; then TITLE=$(head -n1 fix.md | sed 's/^#* *//' | cut -c1-120); fi
           [ -n "$TITLE" ] || TITLE="Fix for $WHAT $KEY"
-          BRANCH="troubleshoot/fix-${KEY:0:8}-$GITHUB_RUN_ID"
+          BRANCH="troubleshoot/fix-${KEY:0:8}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
           gh auth setup-git   # let git push with the workflow token (checkout didn't store it)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -q -c "$BRANCH"
-          git add -u -- . ':(exclude).github'   # only files already in the repository
-          git commit -q -m "$TITLE" -m "Proposed by the uipath-troubleshoot skill for $WHAT $KEY."
-          git push -q origin "$BRANCH"
+          G="git -c core.hooksPath=/dev/null"   # never run git hooks from the workspace
+          $G switch -q -c "$BRANCH"
+          $G add -u -- . ':(exclude).github'   # only files already in the repository
+          $G commit -q -m "$TITLE" -m "Proposed by the uipath-troubleshoot skill for $WHAT $KEY."
+          $G push -q origin "$BRANCH"
 
           {
             echo "Proposed automatically by the uipath-troubleshoot skill while investigating $WHAT \`$KEY\`."
@@ -257,7 +266,7 @@ jobs:
             echo "> This change was not compiled or run. Open it in Studio, build and test it, and bump the version before publishing."
             echo
             if [ -s fix.md ]; then tail -n +2 fix.md; fi
-          } > pr.md
+          } | cap 60000 > pr.md
           gh label create troubleshoot --color B60205 --force >/dev/null 2>&1 || true
           PR_URL=$(gh pr create --draft --base "$BASE_BRANCH" --head "$BRANCH" --title "$TITLE" \
             --body-file pr.md --label troubleshoot)
@@ -277,7 +286,7 @@ jobs:
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
         run: |
           md2jira() {   # Markdown report → Jira wiki markup (headings, lists, bold, links, code, tables)
-          PYTHONIOENCODING=utf-8 python3 - "$1" <<'PY'
+          python3 -I -X utf8 - "$1" <<'PY'   # -I: never import modules from the workspace
           import re, sys
           def inline(t):
               codes = []
@@ -311,6 +320,9 @@ jobs:
           print("\n".join(out))
           PY
           }
+          cap() {   # keep text under a size limit, cutting at a line break (GitHub rejects issue bodies over 65,536 characters)
+            awk -v max="$1" '{ n += length($0) + 1; if (n > max) { print ""; print "_(truncated: the full text is in the workflow run)_"; exit } print }'
+          }
           if [ -z "$JIRA_BASE_URL" ] || [ -z "$JIRA_EMAIL" ] || [ -z "$JIRA_API_TOKEN" ]; then
             echo "::error::Set the JIRA_BASE_URL variable and the JIRA_EMAIL and JIRA_API_TOKEN secrets."
             exit 1
@@ -325,7 +337,7 @@ jobs:
             echo "*Workflow run:* $RUN_URL"
             echo
             echo "----"
-            md2jira report.md | head -c 28000
+            md2jira report.md | cap 28000
           } > jira-description.txt
           jq -n --arg p "$JIRA_PROJECT_KEY" --arg t "$JIRA_ISSUE_TYPE" \
             --arg s "UiPath ${TITLE_TEXT,,}: $KEY" --rawfile d jira-description.txt \
