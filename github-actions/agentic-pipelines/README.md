@@ -57,11 +57,11 @@ Claude runs with a strict tool list (`--permission-mode default`) and no `gh` or
 
 Store the values at repository or organization level. Environment-level secrets and variables resolve empty here, because no job declares `environment:`.
 
-These workflows work for pull requests from branches in the same repository. A pull request from a fork gets no repository secrets and a read-only token, so Claude can't authenticate or post findings.
+These workflows work for pull requests from branches in the same repository. A pull request from a fork gets no repository secrets and a read-only token, so Claude can't authenticate or post findings. The `@claude` workflow refuses pull requests from forks: a comment-triggered run holds the secrets and a write token, and the code would belong to someone outside the repository.
 
 **Commits from `@claude` don't re-run the review.** GitHub doesn't start workflows for pushes made with the workflow token, so the required **Agent review** check stays pending on Claude's commit. Push again or close and reopen the pull request to re-run it, or pass a [GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/making-authenticated-api-requests-with-a-github-app-in-a-github-actions-workflow) token as `github_token` in `pr-review-on-mention.yml`, whose pushes do start workflows.
 
-**The `@claude` workflow has no general shell.** Claude can edit files in the workspace, run `uip rpa validate`, and commit and push through the action's own git commands, which push only to the pull request's branch. It can't edit `project.json`, NuGet configuration, MSBuild files or `.uipath/`, because a build runs what those files say. The workflow builds Claude's commit in a later step that has no token. Text anyone wrote earlier in the pull request reaches Claude when a collaborator mentions it, so keep that list short.
+**The `@claude` workflow has no general shell.** Claude can edit files in the workspace, run `uip rpa validate`, and commit and push through the action's own git commands, which push only to the pull request's branch. It can't edit `project.json`, NuGet configuration, MSBuild files or `.uipath/`, because a build runs what those files say. A separate job builds Claude's commit with a read-only token, no secrets and no UiPath session, because a build can run code from the project, and on a hosted runner that code can read the memory of the job it runs in. Projects that need `uip login` to build can't build there; push again to run the review on Claude's commit. Text anyone wrote earlier in the pull request reaches Claude when a collaborator mentions it, so keep that list short.
 
 ### Match the runner to the project
 

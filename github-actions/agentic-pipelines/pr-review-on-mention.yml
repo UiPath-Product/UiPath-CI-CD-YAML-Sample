@@ -25,7 +25,12 @@
 # Text anyone wrote earlier in the pull request reaches Claude when a
 # collaborator mentions it, so Claude gets no shell beyond `uip rpa validate`,
 # can't edit the files that control a build, and doesn't build the project
-# itself: a step after Claude does, with no token.
+# itself. A second job builds Claude's commit with a read-only token and no
+# secrets, because a build can run code from the project, and on a hosted
+# runner that code can read the memory of the job it runs in.
+#
+# Pull requests from forks are refused: there the code belongs to someone
+# outside the repository, while a comment-triggered job holds the secrets.
 #
 # Commits pushed with the workflow token don't start other workflows, so
 # pr-review.yml doesn't run on Claude's commit and the required check stays
@@ -103,14 +108,24 @@ jobs:
               core.setFailed(`Author association ${assoc} is not permitted to invoke the agent.`);
             }
 
-      # The same setup as pr-review.yml, in the same order. The build runs after
-      # Claude, in its own step.
+      # A comment-triggered run holds the secrets and a write token whoever opened
+      # the pull request. Act only on branches in this repository.
+      - name: Refuse pull requests from forks
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b  # v7
+        with:
+          script: |
+            const number = context.payload.issue?.number ?? context.payload.pull_request.number;
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+            if (pr.head.repo?.full_name !== pr.base.repo.full_name) {
+              core.setFailed('This pull request comes from a fork. The agent only works on branches in this repository.');
+            }
+
+      # The same setup as pr-review.yml, in the same order. The build runs in the
+      # next job.
       - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
         with:
           fetch-depth: 0
-          # The action sets up its own push credentials and removes them when
-          # Claude finishes, so the build step after it has no token.
-          persist-credentials: false
+          persist-credentials: false   # the action sets up its own push credentials
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -199,11 +214,44 @@ jobs:
             --allowedTools "Bash(uip rpa validate:*)"
             --disallowedTools "Read(//proc/**),Read(./.git/**),Read(~/.uip/**),Read(~/.uipath/**),Read(~/.config/**),Read(~/.ssh/**),Read(~/.claude/.credentials.json),Read(~/.git-credentials),Read(~/.netrc),Read(~/.npmrc),Edit(./.git/**),Edit(./.github/**),Edit(./.uipath/**),Edit(./**/project.json),Edit(./**/nuget.config),Edit(./**/NuGet.Config),Edit(./**/NuGet.config),Edit(./**/*.props),Edit(./**/*.targets),Edit(./**/*.csproj)"
 
-      # Build what Claude left in the workspace, which is what it pushed. This
-      # step doesn't run Claude and has no token: the action removed its push
-      # credentials when Claude finished, and checkout persisted none. A red
-      # build here fails the run, so the commenter sees it.
-      - name: Build Claude's changes
+  # Build what Claude pushed, in a job of its own: a read-only token, no secrets
+  # and no UiPath session, so code the build runs can't reach anything worth
+  # taking. A red build fails this run, so the commenter sees it.
+  # Projects whose dependencies need `uip login` can't build here. Push again to
+  # run pr-review.yml on Claude's commit instead.
+  build:
+    name: Build Claude's changes
+    needs: respond
+    runs-on: ${{ vars.AGENT_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
+        with:
+          ref: refs/pull/${{ github.event.issue.number || github.event.pull_request.number }}/head
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9  # v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Install UiPath CLI
+        run: |
+          set -euo pipefail
+          CLI_PIN=$(node -p "require('./.uipath/config.json').versions.cli") || exit 1
+          [[ "$CLI_PIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || { echo "::error::versions.cli in .uipath/config.json is not a version: $CLI_PIN"; exit 1; }
+          npm install -g "@uipath/cli@$CLI_PIN"
+          uip update
+
+      - name: Build
         run: |
           set -euo pipefail
           uip rpa build "$PROJECT_DIR"
