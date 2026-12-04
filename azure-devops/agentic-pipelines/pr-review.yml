@@ -151,7 +151,10 @@ jobs:
           else echo "##vso[task.logissue type=error]The checkout is not the pull request merge commit for $SOURCE."; exit 1; fi
           git diff "$TARGET_SHA...$SOURCE" > pr.diff
           printf '%s\n' pr.diff build.log build-outcome.txt claude-output.txt review/ >> .git/info/exclude
-          rm -rf review && mkdir review   # never grade a verdict left by an earlier run
+          rm -rf review && mkdir review   # never grade a verdict left by an earlier run, or committed in the PR
+          # Only now may later steps post or grade anything. The steps after this one
+          # run with settableVariables: none, so nothing they print can set this.
+          echo "##vso[task.setvariable variable=REVIEW_PREPARED]true"
           echo "Changed files:"; git diff --name-only "$TARGET_SHA...$SOURCE"
         displayName: Prepare the diff
         condition: succeeded()
@@ -249,7 +252,7 @@ jobs:
             done
           fi
         displayName: Post the findings
-        condition: succeededOrFailed()
+        condition: and(succeededOrFailed(), eq(variables['REVIEW_PREPARED'], 'true'))
         # Output here can include text from the pull request. Block logging
         # commands that could set variables or change PATH for later steps.
         target:
@@ -279,4 +282,4 @@ jobs:
           esac
           exit "$status"
         displayName: Gate the merge
-        condition: succeededOrFailed()
+        condition: and(succeededOrFailed(), eq(variables['REVIEW_PREPARED'], 'true'))
