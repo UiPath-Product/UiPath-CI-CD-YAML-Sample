@@ -1,0 +1,173 @@
+# ============================================================================
+# GITHUB ACTIONS - AGENTIC PIPELINE - APPLY REVIEW FEEDBACK (@claude)
+# ============================================================================
+# Perfect for: Letting reviewers ask for a change in a pull request comment
+# Method:      UiPath CLI (uip) + Claude Code GitHub Action + UiPath skills
+# OS:          ubuntu-latest (windows-latest for Windows-target projects)
+# Jobs:        1
+#
+# What it does:
+# When a collaborator writes `@claude <instruction>` in a pull request comment,
+# review comment or review (for example `@claude fix that`), Claude applies the
+# change, validates and builds the project, and pushes a commit to the pull
+# request branch.
+#
+# Pair it with pr-review.yml, which reviews every pull request and tells the
+# author they can reply `@claude <instruction>`.
+#
+# Setup:
+# 1. Copy this file to: .github/workflows/agent-on-mention.yml
+# 2. Same secrets, variables, context file and .uipath/config.json as
+#    pr-review.yml.
+#
+# Security: this job holds `contents: write` and pushes commits. Keep the
+# collaborator check, and keep --allowedTools no broader than the edits require.
+# See README.md in this folder.
+# ============================================================================
+
+name: Agent on mention
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+
+# Same values as pr-review.yml. The prompt below reads PROJECT_DIR.
+env:
+  AGENT_VERSION:  'latest'  # @anthropic-ai/claude-code. Pin this once your prompt is stable.
+  NODE_VERSION:   '22'
+  DOTNET_VERSION: '8.0.x'
+  PROJECT_DIR:    '.'       # folder holding project.json
+
+jobs:
+
+  respond:
+    name: Apply requested changes
+
+    # Only wake up when someone addressed the agent on a pull request.
+    # `issue_comment` also fires on plain issues, where a job with write access
+    # has no branch to act on, hence the github.event.issue.pull_request check.
+    if: |
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude'))
+
+    runs-on: ${{ vars.AGENT_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        shell: bash
+
+    permissions:
+      contents: write       # this job commits and pushes; the reviewer does not
+      pull-requests: write
+      issues: write
+
+    env:
+      UIPATH_CLIENT_ID:     ${{ secrets.UIPATH_CLIENT_ID }}
+      UIPATH_CLIENT_SECRET: ${{ secrets.UIPATH_CLIENT_SECRET }}
+      UIPATH_ORGANIZATION:  ${{ vars.UIPATH_ORGANIZATION }}
+      UIPATH_TENANT:        ${{ vars.UIPATH_TENANT }}
+      GH_TOKEN:             ${{ github.token }}
+
+    steps:
+
+      # The action gates on write access as well. Checking first fails fast and
+      # leaves the reason visible in the log instead of inside the action.
+      - name: Check the commenter is a collaborator
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b  # v7
+        with:
+          script: |
+            const assoc = context.payload.comment?.author_association
+              ?? context.payload.review?.author_association;
+            if (!['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc)) {
+              core.setFailed(`Author association ${assoc} is not permitted to invoke the agent.`);
+            }
+
+      # The same setup as pr-review.yml, in the same order, without its Build
+      # step: this job builds from inside the prompt, after it edits.
+      - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9  # v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Install UiPath CLI
+        run: |
+          set -euo pipefail
+          CLI_PIN=$(node -p "require('./.uipath/config.json').versions.cli") || exit 1
+          npm install -g "@uipath/cli@$CLI_PIN"
+          uip update
+          uip --version
+
+      - name: Authenticate
+        if: env.UIPATH_CLIENT_ID != ''
+        run: |
+          set -euo pipefail
+          uip login \
+            --client-id env.UIPATH_CLIENT_ID \
+            --client-secret env.UIPATH_CLIENT_SECRET \
+            --tenant "$UIPATH_TENANT"
+
+      - name: Install Claude Code
+        run: |
+          set -euo pipefail
+          npm install -g "@anthropic-ai/claude-code@${AGENT_VERSION}"
+          claude --version
+
+      - name: Install UiPath skills
+        run: |
+          set -euo pipefail
+          uip skills install --agent claude
+
+      - name: Run Claude
+        uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df  # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          track_progress: true
+          prompt: |
+            A collaborator mentioned you on ${{ github.repository }}. Do what
+            they asked.
+
+            This is a UiPath Studio project. Read the context file at the
+            repository root before changing anything and follow its conventions.
+
+            Rules:
+            - Read the relevant files before editing. Change only what is necessary.
+            - After editing any .xaml, check it with
+              `uip rpa validate --file-path "<file>" --project-dir "${{ env.PROJECT_DIR }}"`,
+              then run `uip rpa build "${{ env.PROJECT_DIR }}"` once before you
+              commit. uip rpa validate exits 1 when it finds an error, and its output
+              lists the diagnostics; the build's exit code is what tells you the project
+              is sound.
+              Do not commit a project that fails to build. Fix it, or explain why
+              you cannot.
+            - `uip rpa build` consumes the tracked entry-points.json as a packaging
+              artifact and leaves it deleted. Run
+              `git checkout -- "${{ env.PROJECT_DIR }}/entry-points.json"` after every
+              build, and never commit its deletion.
+            - If you make changes, commit them with a descriptive message and push
+              to the pull request branch.
+            - If you cannot make a change confidently, explain why instead of
+              guessing.
+            - You cannot edit anything under .github/workflows/: the workflow
+              token has no `workflow` scope, so the push is rejected. If asked to
+              change a workflow, describe the change instead of attempting it.
+            - Finish with a brief summary of what you did.
+          claude_args: |
+            --setting-sources user
+            --max-turns 60
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash"

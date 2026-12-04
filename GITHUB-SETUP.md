@@ -24,7 +24,7 @@ Pull requests: enable merge options you prefer (squash merge keeps history tidy 
 
 ## 3. GitHub Actions
 
-- **Actions:** **Disable** (recommended) — this repository only ships sample YAML under `github-actions/`; nothing under `.github/workflows/` should run automatically. Customers copy files into their own repos to run pipelines.
+- **Actions:** **Disable** (recommended) — this repository only ships sample YAML under `github-actions/` (in subfolders); nothing under `.github/workflows/` should run automatically. Customers copy files into their own repos to run pipelines.
 - **Secrets:** Do not add Orchestrator or other production secrets to **this** repository.
 
 ## 4. Branch protection (optional)
@@ -33,9 +33,11 @@ For `main`, consider requiring PR reviews for maintainers.
 
 ## 5. Files in this repo
 
-- **`github-actions/*.yml`** — copy into **your** repo as `.github/workflows/<name>.yml`.
-- **`azure-devops/*.yml`** — copy to your repo (often as `azure-pipelines.yml`).
-- **`jenkins/*.jenkinsfile`** — use as `Jenkinsfile` or referenced script path.
+Each provider folder has one subfolder per kind of pipeline: `solution-management/` (all providers) and `agentic-pipelines/` (GitHub Actions).
+
+- **`github-actions/<subfolder>/*.yml`** — copy into **your** repo as `.github/workflows/<name>.yml`.
+- **`azure-devops/solution-management/*.yml`** — copy to your repo (often as `azure-pipelines.yml`).
+- **`jenkins/solution-management/*.jenkinsfile`** — use as `Jenkinsfile` or referenced script path.
 
 This sample repository intentionally has **no** workflows under `.github/workflows/` so GitHub does not run CI here.
 

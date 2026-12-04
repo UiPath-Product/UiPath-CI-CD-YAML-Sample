@@ -31,7 +31,7 @@
 #      OR.Jobs.Read OR.Folders.Read OR.Execution.Read OR.Monitoring.Read
 #      OR.Queues.Read OR.Robots.Read OR.Machines.Read OR.Assets.Read
 #    Tip: you can also create it with the UiPath CLI (`uip admin external-apps create`)
-#    or by asking a coding agent with the UiPath skills. See TROUBLESHOOT-SAMPLES.md.
+#    or by asking a coding agent with the UiPath skills. See TROUBLESHOOT.md in this folder.
 #    Don't reuse your deployment app: the investigation must not be able to change anything.
 # 3. Add GitHub Secrets (Settings → Secrets and variables → Actions):
 #    - UIP_TROUBLESHOOT_CLIENT_ID     (read-only external app ID)
@@ -189,7 +189,7 @@ jobs:
             FIX_TEXT="Do not edit any file except report.md."
           fi
 
-          claude -p "Use the uipath-troubleshoot skill. $TARGET_TEXT \
+          claude -p --setting-sources user "Use the uipath-troubleshoot skill. $TARGET_TEXT \
           Find the root cause. If the process source code is in this repository, use it to point at \
           the exact activity and file. The uip login is an external application that is not assigned to folders, so list folders with uip or folders list --all (without --all the list is empty). To save command output, write it only under ./scratch/ (for example: uip or jobs get <key> --output json > scratch/job.json); write no other files except the report. Orchestrator is read-only: do not start, stop or change anything there. \
           Write the final report as markdown to report.md with these sections: Summary, Root cause, Evidence, \

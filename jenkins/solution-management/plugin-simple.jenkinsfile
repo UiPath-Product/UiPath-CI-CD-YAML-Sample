@@ -28,7 +28,7 @@
 // - Plugin manages CLI versions
 // - Works on any agent OS
 //
-// Need CLI control or multistage? See: cli-simple.jenkinsfile or plugin-multistage.jenkinsfile
+// Need CLI control or multistage? See: cli-simple.jenkinsfile or cli-multistage.jenkinsfile
 // ============================================================================
 
 pipeline {
